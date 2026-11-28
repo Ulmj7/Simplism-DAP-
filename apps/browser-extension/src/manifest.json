@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "SimpleFlow",
+  "description": "SimpleFlow-ийн алхамчилсан зааврыг хөтчөөсөө дагаарай.",
+  "version": "0.1.0",
+  "permissions": ["activeTab", "scripting"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none';"
+  },
+  "action": {
+    "default_title": "SimpleFlow",
+    "default_popup": "popup.html"
+  }
+}

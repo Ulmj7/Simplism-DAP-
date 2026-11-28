@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="mn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SimpleFlow</title>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="preview.css">
+  <script type="module" src="popup.mjs"></script>
+</head>
+<body>
+  <h1>SimpleFlow</h1>
+  <div id="launcher">
+    <p id="status" role="status">Энэ хуудсыг шалгаж байна…</p>
+    <div id="chooser" hidden>
+      <label for="guide">Заавар</label>
+      <select id="guide"></select>
+    </div>
+    <div class="guide-actions">
+      <button id="preview" type="button" hidden>Зааврыг урьдчилж үзэх</button>
+      <button id="start" type="button" hidden>Заавар эхлүүлэх</button>
+    </div>
+  </div>
+  <section id="preview-panel" hidden></section>
+</body>
+</html>

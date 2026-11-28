@@ -1,0 +1,94 @@
+#preview-panel {
+  margin-top: 12px;
+}
+
+.preview-header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#preview-title {
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+#preview-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+
+#preview-progress,
+#preview-finish {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+#preview-instruction {
+  margin: 4px 0 10px;
+  overflow-wrap: anywhere;
+}
+
+.preview-page {
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, CanvasText 30%, Canvas);
+  border-radius: 8px;
+  background: color-mix(in srgb, CanvasText 5%, Canvas);
+  overflow-wrap: anywhere;
+}
+
+.preview-page p {
+  margin: 0;
+}
+
+.preview-caption,
+.preview-field-label,
+.preview-result {
+  font-size: 12px;
+}
+
+.preview-page .preview-section {
+  margin: 2px 0 8px;
+  font-weight: 650;
+}
+
+.preview-page .preview-sample {
+  margin: 2px 0 8px;
+  padding: 4px 6px;
+  border: 1px solid color-mix(in srgb, CanvasText 30%, Canvas);
+  border-radius: 4px;
+  background: Canvas;
+}
+
+.preview-target {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 2px solid Highlight;
+  border-radius: 6px;
+  background: Canvas;
+  color: CanvasText;
+  font-weight: 650;
+}
+
+.preview-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#preview-panel :focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: 2px;
+}

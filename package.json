@@ -30,7 +30,9 @@
     "test:studio": "vitest run packages/browser-runtime apps/reference-host/src/studio tests/integration/studio",
     "smoke:studio-browser": "tsc -b && node scripts/studio-browser-smoke.mjs",
     "probe:studio-domains": "tsc -b && node scripts/studio-domain-probe.mjs",
-    "dev": "node scripts/dev.mjs"
+    "dev": "node scripts/dev.mjs",
+    "extension:build": "tsc -p apps/browser-extension/tsconfig.json && node apps/browser-extension/build.mjs",
+    "extension:demo": "node apps/browser-extension/demo/server.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
@@ -41,6 +43,7 @@
     "jsdom": "^31.0.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.72.2",
+    "vite": "8.3.8",
     "vitest": "^5.1.0"
   }
 }

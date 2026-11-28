@@ -1,0 +1,56 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+body {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 24px;
+}
+
+header {
+  margin-bottom: 24px;
+}
+
+h1,
+h2 {
+  margin: 8px 0;
+}
+
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 18px;
+}
+
+main > section {
+  min-height: 215px;
+  padding: 16px;
+  border: 1px solid GrayText;
+  border-radius: 10px;
+}
+
+form {
+  margin-top: 12px;
+}
+
+label {
+  display: block;
+  margin-bottom: 8px;
+}
+
+input,
+button {
+  font: inherit;
+}
+
+input {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+button {
+  margin: 0 4px 4px 0;
+  padding: 4px 8px;
+}

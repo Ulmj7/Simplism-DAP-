@@ -1,0 +1,47 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+
+body {
+  box-sizing: border-box;
+  width: 290px;
+  margin: 0;
+  padding: 20px;
+}
+
+h1 {
+  font-size: 19px;
+  margin: 0;
+}
+
+p {
+  margin: 6px 0 0;
+}
+
+button {
+  margin-top: 14px;
+  padding: 6px 12px;
+  font: inherit;
+}
+
+#chooser {
+  margin-top: 14px;
+}
+
+#chooser label {
+  display: block;
+  margin-bottom: 4px;
+}
+
+#guide {
+  width: 100%;
+  padding: 6px;
+  font: inherit;
+}
+
+.guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

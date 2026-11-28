@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="mn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Үйл ажиллагааны самбар</title>
+  <link rel="stylesheet" href="/workbench.css">
+  <script src="/workbench.js" defer></script>
+</head>
+<body>
+  <header>
+    <a href="/">Худалдан авах хүсэлтийн жишээ</a>
+    <h1>Үйл ажиллагааны самбар</h1>
+    <p>Худалдан авалт, томилолт, МТ-ийн хандалтын хүсэлт үүсгэж, шалгана уу.</p>
+  </header>
+  <main>
+    <section aria-label="Худалдан авалт">
+      <h2>Худалдан авалт</h2>
+      <p>Багтаа тоног төхөөрөмж, хэрэгсэл захиалах.</p>
+      <button type="button">Шинэ хүсэлт</button>
+      <form hidden>
+        <label>Бараа <input name="detail" required value="Дэлгэц"></label>
+        <button type="button">Хүсэлт шалгах</button>
+        <button type="submit" hidden>Хүсэлт илгээх</button>
+      </form>
+      <p role="status"></p>
+    </section>
+    <section aria-label="Томилолт">
+      <h2>Томилолт</h2>
+      <p>Албан томилолт болон хуралд оролцох аяллын хүсэлт.</p>
+      <button type="button">Шинэ хүсэлт</button>
+      <form hidden>
+        <label>Очих газар <input name="detail" required value="Токио"></label>
+        <button type="button">Хүсэлт шалгах</button>
+        <button type="submit" hidden>Хүсэлт илгээх</button>
+      </form>
+      <p role="status"></p>
+    </section>
+    <section aria-label="МТ-ийн хандалт">
+      <h2>МТ-ийн хандалт</h2>
+      <p>Хэрэгсэл болон хамтын ажлын талбарт хандах хүсэлт.</p>
+      <button type="button">Шинэ хүсэлт</button>
+      <form hidden>
+        <label>Хэрэгсэл <input name="detail" required value="Даалгавар хянах систем"></label>
+        <button type="button">Хүсэлт шалгах</button>
+        <button type="submit" hidden>Хүсэлт илгээх</button>
+      </form>
+      <p role="status"></p>
+    </section>
+  </main>
+</body>
+</html>
