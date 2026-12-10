@@ -17,19 +17,28 @@ import { registerWidget } from "./public-api.js";
 import { registerPlatformRoutes } from "./routes.js";
 import { platformStore } from "./store.js";
 
-const sdkVersion = "v1.6.0";
+const sdkVersion = "v1.8.1";
+const robotVersions = ["v1.7.0", "v1.8.0", "v1.8.1"];
 const root = new URL("../../../../", import.meta.url);
 const dashboardDir = new URL("apps/admin-dashboard/", root);
 const widgetDir = new URL("deploy/widget/", root);
+const robotDir = new URL("assets/assistant-robot/", root);
 const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/u;
 
 async function readWidgetAsset(version: string): Promise<Buffer> {
   const agentFile = new URL(`${version}/agent.js`, widgetDir);
-  if (!["v1.3.0", "v1.4.0", "v1.5.0", "v1.6.0"].includes(version)) return readFile(agentFile);
+  const hasRobot = robotVersions.includes(version);
+  if (!hasRobot && !["v1.3.0", "v1.4.0", "v1.5.0", "v1.6.0"].includes(version)) return readFile(agentFile);
   const files = [new URL("v1.3.0/ui-reader.js", widgetDir)];
-  if (version !== "v1.3.0") files.push(new URL(`${version}/mapped-guide.js`, widgetDir));
+  const guideVersion = hasRobot ? "v1.6.0" : version;
+  if (version !== "v1.3.0") files.push(new URL(`${guideVersion}/mapped-guide.js`, widgetDir));
   files.push(agentFile);
   const sources = await Promise.all(files.map(file => readFile(file, "utf8")));
+  if (hasRobot) {
+    const { frameWidth, frameHeight, imageWidth, imageHeight, animations } =
+      JSON.parse(await readFile(new URL("robot-animations.json", robotDir), "utf8"));
+    sources.unshift(`const robotSprites = ${JSON.stringify({ frameWidth, frameHeight, imageWidth, imageHeight, animations })};`);
+  }
   return Buffer.from(`(() => {\n${sources.join("\n")}\n})();\n`);
 }
 
@@ -49,6 +58,7 @@ export async function startInstallationServers(env: Environment, listen: {
   if (sessionKey.length < 32) throw new Error("Set DAP_WIDGET_SESSION_KEY to at least 32 characters for the public widget");
   const apiOrigin = publicOrigin || `http://localhost:${env.DAP_WIDGET_PORT || listen.widgetPort}`;
   const sdk = await readWidgetAsset(sdkVersion);
+  const robotImage = await readFile(new URL("robot-sprites.png", robotDir));
   const assets = {
     src: `${apiOrigin}/agent/${sdkVersion}/agent.js`,
     apiOrigin,
@@ -120,6 +130,13 @@ export async function startInstallationServers(env: Environment, listen: {
         .header("cache-control", "public, max-age=31536000, immutable")
         .header("x-content-type-options", "nosniff").send(content);
     });
+    for (const version of robotVersions) {
+      widget.get(`/agent/${version}/robot-sprites.png`, async (_request, reply) =>
+        reply.type("image/png")
+          .header("cross-origin-resource-policy", "cross-origin")
+          .header("cache-control", "public, max-age=31536000, immutable")
+          .header("x-content-type-options", "nosniff").send(robotImage));
+    }
     await admin.listen({ host: listen.host, port: listen.adminPort });
     await widget.listen({ host: listen.host, port: listen.widgetPort });
     return close;

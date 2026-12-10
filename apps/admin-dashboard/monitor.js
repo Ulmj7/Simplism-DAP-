@@ -197,7 +197,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   showSite();
   organizations.select(tenantId, siteList, tenant);
 
-  const address = element("span", "Нээлттэй хуудас алга", "monitor-address");
+  const address = element("span", "Нээлттэй хуудас байхгүй", "monitor-address");
   const viewState = element("span", "Сесс сонгоогүй", "monitor-view-state");
   const viewStatus = element("time", "", "monitor-view-status");
   const viewSize = element("span", "", "monitor-view-size");
@@ -281,7 +281,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   }
   function sessionResource(resource) { return `/sessions/${selection.id}/${resource}`; }
   function setAddress(url) {
-    address.textContent = url || "Нээлттэй хуудас алга";
+    address.textContent = url || "Нээлттэй хуудас байхгүй";
     address.title = url || "";
   }
   function setFrameState(message, status) {
@@ -541,7 +541,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
       const [row, depth] = pending.pop();
       count++;
       const line = element("div", undefined, "monitor-tree-row");
-      line.style.paddingInlineStart = `${Math.min(depth, 12) * 12}px`;
+      line.style.setProperty("--tree-indent", `${Math.min(depth, 12) * 12}px`);
       const children = query ? [] : byParent.get(row.id) ?? [];
       if (children.length) {
         const toggle = button(expanded.has(row.id) ? "▾" : "▸", () => {
@@ -707,7 +707,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
         entry.append(name, state);
         return entry;
       }));
-      if (!visible.length) container.append(empty(widget ? "Сүүлийн 7 хоногт заавар алга." : "Идэвхтэй сесс алга."));
+      if (!visible.length) container.append(empty(widget ? "Сүүлийн 7 хоногт заавар алга." : "Идэвхтэй сесс байхгүй."));
     }
     list(browserList, sessions, false);
     list(widgetList, runs, true);

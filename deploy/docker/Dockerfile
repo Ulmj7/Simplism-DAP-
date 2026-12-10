@@ -33,6 +33,7 @@ COPY --from=build /app/packages/walkthrough/dist/ packages/walkthrough/dist/
 COPY apps/reference-host/knowledge/ apps/reference-host/knowledge/
 COPY apps/admin-dashboard/ apps/admin-dashboard/
 COPY deploy/widget/ deploy/widget/
+COPY assets/assistant-robot/robot-sprites.png assets/assistant-robot/robot-animations.json assets/assistant-robot/
 COPY deploy/docker/start-local.mjs deploy/docker/start-installation.mjs deploy/docker/
 COPY db/migrate.mjs db/
 COPY db/migrations/ db/migrations/

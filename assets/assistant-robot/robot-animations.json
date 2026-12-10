@@ -1,0 +1,195 @@
+{
+  "image": "robot-sprites.png",
+  "imageWidth": 512,
+  "imageHeight": 768,
+  "frameWidth": 64,
+  "frameHeight": 64,
+  "columns": 8,
+  "rows": 12,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "label": "Хүлээх",
+      "loop": true,
+      "frameDurationsMs": [
+        480,
+        320,
+        320,
+        80,
+        320,
+        320,
+        320,
+        240
+      ]
+    },
+    "wave": {
+      "row": 1,
+      "label": "Мэндлэх",
+      "loop": false,
+      "frameDurationsMs": [
+        160,
+        160,
+        160,
+        160,
+        160,
+        160,
+        160,
+        480
+      ]
+    },
+    "listen": {
+      "row": 2,
+      "label": "Сонсох",
+      "loop": true,
+      "frameDurationsMs": [
+        240,
+        160,
+        240,
+        160,
+        160,
+        240,
+        160,
+        240
+      ]
+    },
+    "think": {
+      "row": 3,
+      "label": "Бодох",
+      "loop": true,
+      "frameDurationsMs": [
+        240,
+        160,
+        240,
+        160,
+        240,
+        160,
+        240,
+        160
+      ]
+    },
+    "speak": {
+      "row": 4,
+      "label": "Ярих",
+      "loop": true,
+      "frameDurationsMs": [
+        80,
+        160,
+        80,
+        80,
+        160,
+        80,
+        160,
+        160
+      ]
+    },
+    "point-left": {
+      "row": 5,
+      "label": "Зүүн тийш заах",
+      "loop": false,
+      "frameDurationsMs": [
+        80,
+        80,
+        80,
+        160,
+        160,
+        160,
+        160,
+        320
+      ]
+    },
+    "point-right": {
+      "row": 6,
+      "label": "Баруун тийш заах",
+      "loop": false,
+      "frameDurationsMs": [
+        80,
+        80,
+        80,
+        160,
+        160,
+        160,
+        160,
+        320
+      ]
+    },
+    "point-up-left": {
+      "row": 7,
+      "label": "Зүүн дээш заах",
+      "loop": false,
+      "frameDurationsMs": [
+        80,
+        80,
+        80,
+        160,
+        160,
+        160,
+        160,
+        320
+      ]
+    },
+    "point-up-right": {
+      "row": 8,
+      "label": "Баруун дээш заах",
+      "loop": false,
+      "frameDurationsMs": [
+        80,
+        80,
+        80,
+        160,
+        160,
+        160,
+        160,
+        320
+      ]
+    },
+    "success": {
+      "row": 9,
+      "label": "Баярлах",
+      "loop": false,
+      "frameDurationsMs": [
+        160,
+        80,
+        80,
+        160,
+        160,
+        160,
+        320,
+        480
+      ]
+    },
+    "error": {
+      "row": 10,
+      "label": "Алдаа мэдэгдэх",
+      "loop": false,
+      "frameDurationsMs": [
+        160,
+        160,
+        80,
+        160,
+        160,
+        160,
+        240,
+        480
+      ]
+    },
+    "sleep": {
+      "row": 11,
+      "label": "Унтах",
+      "loop": true,
+      "frameDurationsMs": [
+        400,
+        320,
+        320,
+        320,
+        320,
+        240,
+        240,
+        240
+      ]
+    }
+  },
+  "generation": {
+    "tool": "ImageGen",
+    "prompt": "Use case: stylized-concept.\nAsset type: one technical pixel-art animation sprite atlas for an original corner guide robot in a white and deep teal web assistant. The attach screenshot is context for the color only. Create a NEW image, just the atlas.\nA lively little retro turquoise flight robot with a chunky rounded-square CRT face (almost-black navy faceplate, two bold mint expressions), warm amber off-center antenna bead on its right, ivory top-left glints, dark petrol lower shell, two short hinged mitten-like limbs, tiny floating thruster boot. Cute compact expressive silhouette readable at 40px. Original design, no branding. True deliberately low-resolution pixel art, crisp square unit pixels, uniform outline, limited colors, no gradients, no antialiasing.\nStrict atlas of exactly 6 columns by 4 rows on fully transparent canvas. Equally spaced cells of the same size and one sprite centered per cell, with generous transparent padding even for effects. Row-major poses: row 1 (1 resting neutral eyes, 2 blinking, 3 alert hello, 4 hand up wave, 5 hand out wave, 6 settle); row 2 (1 listening tilted, 2 listening with tiny cyan sound waves, 3 thinking eyes up with one dot, 4 thinking eyes up with three dots, 5 speaking small mouth, 6 speaking open mouth); row 3 (1 arm preparing to point left, 2 left arm pointing to a small amber square sparkle, 3 arm preparing to point up-left, 4 arm pointing upper left, 5 ready to point right, 6 arm pointing right); row 4 (1 happy jump preparation, 2 happy jump with star, 3 looks concerned with small amber exclamation, 4 concerned with muted eyes, 5 sleeping lowered eyes, 6 sleeping with pixel z symbol). Maintain EXACT same character and scale throughout, no drift across rows or columns. No caption, no lettering, no text of any kind except the tiny sleep symbol, no grid lines, no scene or floors or shadows, no color swatches. Transparent background."
+  }
+}
