@@ -5,7 +5,7 @@ import { z } from "zod";
 import { discoveryDom } from "./discovery-dom.js";
 import type { DiscoveryAction } from "./discovery-dom.js";
 
-const readerFile = new URL("../../../../deploy/widget/v1.3.0/ui-reader.js", import.meta.url);
+const readerFile = new URL("../../../../deploy/widget/v1.8.0/ui-reader.js", import.meta.url);
 export const discoveryPath = z.string().max(200).regex(/^\/[A-Za-z0-9._~/%-]*(?:#!?\/[A-Za-z0-9._~/%-]*)?$/u);
 const label = z.string().max(120).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 const targetSchema = z.strictObject({
@@ -14,6 +14,8 @@ const targetSchema = z.strictObject({
   role: z.enum(["button", "link", "textbox", "select", "checkbox", "radio", "tab", "menuitem"]),
   name: label,
   marker: z.string().regex(/^[A-Za-z][A-Za-z0-9.]{0,79}$/u).nullable(),
+  guideLabel: label.optional(),
+  guideSection: label.optional(),
 });
 const points = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
 const actionFocus = z.strictObject({ bounds: points, view: points });

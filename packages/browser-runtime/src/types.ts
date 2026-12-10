@@ -23,6 +23,8 @@ export interface UiTarget {
   readonly role: string;
   readonly name: string;
   readonly marker: string | null;
+  readonly guideLabel?: string | undefined;
+  readonly guideSection?: string | undefined;
 }
 
 export interface UiSnapshot {

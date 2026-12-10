@@ -4,7 +4,7 @@
  */
 import { ConfigError } from "../config.js";
 import { DevAuthError } from "../dev-auth/index.js";
-import { GuidanceConfigError } from "../guidance/anthropic-model.js";
+import { GuidanceConfigError } from "../guidance/provider.js";
 
 /** Where startup was when it failed. */
 export type StartupPhase = "config" | "compose" | "session" | "listen";

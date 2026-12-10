@@ -38,6 +38,32 @@ describe("UI map guidance", () => {
     expect(result).toMatchObject({ kind: "route", steps: [{ kind: "link" }, { kind: "target" }] });
   });
 
+  it.each(["Нэхэмжлэхээ PDF болгож авах гэсэн юм", "Can I get a PDF copy of my bill?", "Where can I export my bill?"])(
+    "guides %s to the download control past the invoice link",
+    query => {
+      const download = { ...create, role: "link", name: "Файл татах", section: [] };
+      const downloadReport = { ...download, name: "Тайлан татах", page: "/reports" };
+      const reports = { ...link, name: "Тайлан" };
+      const downloadMap: DiscoveredUiMap = {
+        ...map,
+        states: [
+          map.states[0]!,
+          { ...map.states[1]!, targets: [menu, link, reports] },
+          { ...map.states[2]!, targets: [create, download] },
+          { id: "reports", page: "/reports", targets: [downloadReport], truncated: false },
+        ],
+        transitions: [
+          ...map.transitions,
+          { from: "finance", to: "reports", status: "observed", action: { kind: "link", target: reports, href: "/reports" } },
+        ],
+      };
+      expect(planMapGuide(downloadMap, query, hash("/profile"), [id(menu)])).toMatchObject({
+        kind: "route",
+        steps: [{ target: id(menu) }, { target: id(link) }, { target: id(download) }],
+      });
+    },
+  );
+
   it("does not traverse an unverified transition or start with unseen UI", () => {
     const restricted = { ...map, transitions: map.transitions.map(edge =>
       edge.action.kind === "link" ? { ...edge, status: "access-required" as const } : edge) };

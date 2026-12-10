@@ -181,12 +181,36 @@ describe("the reference host (T131, T136): its AI-facing handle is a submit func
     expect(forbiddenAppEdges(planted)).toHaveLength(2);
     expect(driverImports({ "a.ts": 'import { Pool } from "pg";', "b.ts": 'import type { Pool } from "pg";', "c.ts": 'export * from "pg";', "d.ts": 'const p = import("pg");', "e.ts": 'const p = require("pg/lib");', "f.ts": 'import { ok } from "./pg-like.js"; import "@dap/security";' })).toHaveLength(5);
   });
-  it("limits host imports of security and AI to the composition, configuration, and guidance and platform modules that use them", () => {
-    expect(appImportersOf(graph, "packages/security/")).toEqual([`${APP}src/authoring/pool.ts`, `${APP}src/compose.ts`, `${APP}src/config.ts`, `${APP}src/guidance/compose-guidance.ts`, `${APP}src/platform/public-api.ts`, `${APP}src/platform/routes.ts`]);
+  it("limits host imports of security and AI to the host modules that use them", () => {
+    expect(appImportersOf(graph, "packages/security/")).toEqual([
+      `${APP}src/authoring/pool.ts`,
+      `${APP}src/compose.ts`,
+      `${APP}src/config.ts`,
+      `${APP}src/guidance/compose-guidance.ts`,
+      `${APP}src/platform/public-api.ts`,
+      `${APP}src/platform/routes.ts`,
+      `${APP}src/studio/monitoring.ts`, // Scrubs browser-derived labels before returning them.
+    ]);
     // Feature 003: the trusted guidance modules (src/guidance/) use the AI package's pure parsing, chunking, validation and result helpers; they import no other trusted package
     // (compose-guidance injects the scrubber; the capability and its executor use the contracts only). C01: the browser transport (src/http/transport.ts) reuses the same pure
     // Feature 003 helpers (query cap, context parser, fixed unsupported messages) so the wire layer re-defines no schema; nothing else under src/http imports the AI package.
-    expect(appImportersOf(graph, "packages/ai/")).toEqual([`${APP}src/compose.ts`, `${APP}src/guidance/anthropic-model.ts`, `${APP}src/guidance/capability.ts`, `${APP}src/guidance/compose-guidance.ts`, `${APP}src/guidance/demo-model.ts`, `${APP}src/guidance/demo-render.ts`, `${APP}src/guidance/knowledge-loader.ts`, `${APP}src/guidance/start-bridge.ts`, `${APP}src/guidance/walkthrough-summaries.ts`, `${APP}src/http/transport.ts`, `${APP}src/platform/public-api.ts`, `${APP}src/platform/routes.ts`]);
+    expect(appImportersOf(graph, "packages/ai/")).toEqual([
+      `${APP}src/compose.ts`,
+      `${APP}src/guidance/anthropic-model.ts`,
+      `${APP}src/guidance/capability.ts`,
+      `${APP}src/guidance/compose-guidance.ts`,
+      `${APP}src/guidance/demo-model.ts`,
+      `${APP}src/guidance/demo-render.ts`,
+      `${APP}src/guidance/knowledge-loader.ts`,
+      `${APP}src/guidance/models.ts`,
+      `${APP}src/guidance/openai-model.ts`,
+      `${APP}src/guidance/provider.ts`,
+      `${APP}src/guidance/start-bridge.ts`,
+      `${APP}src/guidance/walkthrough-summaries.ts`,
+      `${APP}src/http/transport.ts`,
+      `${APP}src/platform/public-api.ts`,
+      `${APP}src/platform/routes.ts`,
+    ]);
     expect(appImportersOf(graph, "packages/actions/")).toEqual([]);
   });
   it("Feature 003 Slice 3 / Feature 004: no production module of the host imports the walkthrough runtime or the testkit; the ONLY walkthrough edge is the pure validator subpath, from src/authoring/ alone (the starter is a structural interface the composition root fills)", () => {

@@ -5,6 +5,7 @@ import { createAuthoringPool } from "../authoring/pool.js";
 import { createPostgresWalkthroughStore } from "../authoring/postgres-store.js";
 import { composeReferenceHost } from "../compose.js";
 import type { Environment } from "../config.js";
+import { createGuidanceModels } from "../guidance/models.js";
 import { createPostgresApplicationStore } from "../studio/postgres-application-store.js";
 import { createPostgresTargetStore } from "../studio/postgres-target-store.js";
 import { createRegistryCatalog } from "../studio/registries.js";
@@ -17,21 +18,20 @@ import { registerWidget } from "./public-api.js";
 import { registerPlatformRoutes } from "./routes.js";
 import { platformStore } from "./store.js";
 
-const sdkVersion = "v1.8.1";
-const robotVersions = ["v1.7.0", "v1.8.0", "v1.8.1"];
+const sdkVersion = "v1.8.0";
 const root = new URL("../../../../", import.meta.url);
 const dashboardDir = new URL("apps/admin-dashboard/", root);
 const widgetDir = new URL("deploy/widget/", root);
 const robotDir = new URL("assets/assistant-robot/", root);
 const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/u;
 
-async function readWidgetAsset(version: string): Promise<Buffer> {
+export async function readWidgetAsset(version = sdkVersion): Promise<Buffer> {
   const agentFile = new URL(`${version}/agent.js`, widgetDir);
-  const hasRobot = robotVersions.includes(version);
-  if (!hasRobot && !["v1.3.0", "v1.4.0", "v1.5.0", "v1.6.0"].includes(version)) return readFile(agentFile);
-  const files = [new URL("v1.3.0/ui-reader.js", widgetDir)];
-  const guideVersion = hasRobot ? "v1.6.0" : version;
-  if (version !== "v1.3.0") files.push(new URL(`${guideVersion}/mapped-guide.js`, widgetDir));
+  if (!["v1.3.0", "v1.4.0", "v1.5.0", "v1.6.0", "v1.7.0", sdkVersion].includes(version)) return readFile(agentFile);
+  const files = [new URL(version === sdkVersion ? `${sdkVersion}/ui-reader.js` : "v1.3.0/ui-reader.js", widgetDir)];
+  const mapVersion = version === "v1.7.0" ? "v1.6.0" : version;
+  if (version !== "v1.3.0") files.push(new URL(`${mapVersion}/mapped-guide.js`, widgetDir));
+  if (version === sdkVersion) files.push(new URL(`${sdkVersion}/workflow.js`, widgetDir));
   files.push(agentFile);
   const sources = await Promise.all(files.map(file => readFile(file, "utf8")));
   if (hasRobot) {
@@ -49,6 +49,7 @@ export async function startInstallationServers(env: Environment, listen: {
 }): Promise<() => Promise<void>> {
   const databaseUrl = env.DAP_DATABASE_URL;
   if (!databaseUrl) throw new Error("DAP_DATABASE_URL is required");
+  const guidance = createGuidanceModels(env);
   const publicOrigin = env.DAP_WIDGET_PUBLIC_ORIGIN;
   if (publicOrigin) {
     const url = new URL(publicOrigin);
@@ -90,7 +91,7 @@ export async function startInstallationServers(env: Environment, listen: {
     admin.setErrorHandler((_error, _request, reply) => reply.code(503).send({ error: "unavailable" }));
     widget.setErrorHandler((_error, _request, reply) => reply.code(503).send({ error: "unavailable" }));
     registerPlatformRoutes(admin, {
-      store, host, assets, uiMaps: createUiMapStore(pool), uiGuideOperations: createUiGuideOperations(pool),
+      store, host, assets, pool, uiMaps: createUiMapStore(pool), uiGuideOperations: createUiGuideOperations(pool),
       resolve: () => {
         const now = Date.now();
         return auth.trust({
@@ -116,9 +117,7 @@ export async function startInstallationServers(env: Environment, listen: {
     const targets = createPostgresTargetStore(pool);
     registerWidget(widget, {
       pool, platform: store, applications, walkthroughs: createPostgresWalkthroughStore(pool),
-      resolver: createRegistryResolver({ catalog: createRegistryCatalog(), targets }), sessionKey,
-      ...(env.ANTHROPIC_API_KEY ? { apiKey: env.ANTHROPIC_API_KEY } : {}),
-      ...(env.DAP_GUIDANCE_MODEL_ID ? { modelId: env.DAP_GUIDANCE_MODEL_ID } : {}),
+      resolver: createRegistryResolver({ catalog: createRegistryCatalog(), targets }), sessionKey, guidance,
     });
     widget.get<{ Params: { version: string } }>("/agent/:version/agent.js", async (req, reply) => {
       const { version } = req.params;

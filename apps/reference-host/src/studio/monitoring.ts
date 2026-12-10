@@ -232,7 +232,6 @@ export function registerMonitoringRoutes(
         const { image, view } = await browser.viewport();
         return reply.header("x-dap-view", view).type("image/jpeg").send(image);
       }
-      if (resource === "storage") return await browser.storage();
       if (resource !== "dom") return reply.code(404).send(unavailable);
       const page = await browser.dom(input.data.cursor);
       const url = new URL(page.url);

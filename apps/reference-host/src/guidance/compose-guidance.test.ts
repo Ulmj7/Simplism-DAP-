@@ -13,4 +13,5 @@ it("defaults offline, composes existing bridge and uses fixed demo scenarios", a
 it("configuration fails before any model/network call", () => {
  expect(() => createGuidanceHost({ env: { DAP_GUIDANCE_MODEL: "unknown" }, starter: { start: () => ({ ok: true }) } })).toThrow(/DAP_GUIDANCE_MODEL/);
  expect(() => createGuidanceHost({ env: { DAP_GUIDANCE_MODEL: "anthropic" }, starter: { start: () => ({ ok: true }) } })).toThrow(/ANTHROPIC_API_KEY/);
+ expect(() => createGuidanceHost({ env: { DAP_GUIDANCE_MODEL: "openai", ANTHROPIC_API_KEY: "unused" }, starter: { start: () => ({ ok: true }) } })).toThrow(/OPENAI_API_KEY/);
 });

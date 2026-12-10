@@ -5,6 +5,7 @@ import { createAuthoringExtension } from "../authoring/capabilities.js";
 import { createPostgresWalkthroughStore } from "../authoring/postgres-store.js";
 import { registerAuthoringRoutes } from "../authoring/routes.js";
 import { composeReferenceHost } from "../compose.js";
+import { createGuidanceModels } from "../guidance/models.js";
 import { registerApplicationRoutes } from "../studio/application-routes.js";
 import { createApplicationExtension } from "../studio/application-capabilities.js";
 import { createTargetExtension } from "../studio/target-capabilities.js";
@@ -47,7 +48,7 @@ async function main() {
   const auth = operatorAuth(env);
   const databaseUrl = required("DAP_DATABASE_URL");
   const sessionKey = required("DAP_WIDGET_SESSION_KEY");
-  const apiKey = required("ANTHROPIC_API_KEY");
+  const guidance = createGuidanceModels(env, { defaultProvider: "anthropic" });
   const bindHost = env.DAP_PLATFORM_HTTP_HOST ?? "127.0.0.1";
   if (bindHost !== "127.0.0.1" && bindHost !== "0.0.0.0") throw new Error("Invalid platform bind address");
   const port = Number(env.DAP_PLATFORM_PORT ?? 8796);
@@ -101,15 +102,14 @@ async function main() {
     if (env.DAP_PLATFORM_STUDIO_BROWSER === "1") {
       registerStudioBrowser(app, { resolvePrincipal, applications, catalog, authoring: walkthroughs, targets, resolver, monitoring });
     }
-    registerWidget(app, { pool, platform: store, walkthroughs, applications, resolver, sessionKey, apiKey,
-      ...(env.DAP_GUIDANCE_MODEL_ID ? { modelId: env.DAP_GUIDANCE_MODEL_ID } : {}) });
+    registerWidget(app, { pool, platform: store, walkthroughs, applications, resolver, sessionKey, guidance });
 
     app.get("/readyz", async () => {
       await pool.query("SELECT 1 FROM public.platform_installations LIMIT 0");
       return { status: "ready" };
     });
     registerPlatformRoutes(app, {
-      store, host, assets, monitoring, resolve: req => auth.resolve(req.headers), uiMaps: createUiMapStore(pool),
+      store, host, assets, pool, monitoring, resolve: req => auth.resolve(req.headers), uiMaps: createUiMapStore(pool),
       uiGuideOperations: createUiGuideOperations(pool),
       allowWrite: req => req.headers.origin === adminOrigin,
     });

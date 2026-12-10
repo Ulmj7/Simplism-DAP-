@@ -1,9 +1,7 @@
 import { mountStudioMap } from "./studio-map.js";
 import { mountStudioLiveView } from "./studio-live-view.js";
 
-const tabs = [
-  ["map", "Зураглал"], ["activity", "Үйлдэл"], ["dom", "DOM Explorer"], ["console", "Console"], ["network", "Network"], ["storage", "Storage"],
-];
+const diagnosticTabs = new Map([["dom", "DOM Explorer"], ["console", "Console"], ["network", "Network"]]);
 const mapStatuses = {
   preparing: "Браузер нээж байна", ready: "Браузер бэлэн", scanning: "Зураглал үүсгэж байна",
   complete: "Зураглал хадгалагдсан", paused: "Зураглал түр зогссон", "access-required": "Нэвтрэх эрх шаардлагатай", failed: "Зураглал амжилтгүй",
@@ -120,7 +118,7 @@ export function createMonitorOrganizations(readPage) {
   };
 }
 
-export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequest, emptyMessage }) {
+export function mountMonitor(tenant, { organizations, tenantId, mapRequest, emptyMessage, monitorCleanup }) {
   const root = element("section", undefined, "monitor");
   root.dataset.pane = "sessions";
   if (tenantId) root.classList.add("monitor-has-organization");
@@ -134,13 +132,11 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     organization.title = tenant.name;
     context.append(organization);
   }
-  const studio = button("Зураглал", () => openStudio(), "monitor-studio-link");
-  studio.disabled = !tenant;
   const availableSites = tenant?.allowedOrigins ?? [];
-  let origin = availableSites.length === 1 ? availableSites[0] : "";
+  let origin = availableSites[0] ?? "";
   const siteName = element("span", "", "monitor-site-name");
   siteName.hidden = !tenant;
-  toolbar.append(context, siteName, studio);
+  toolbar.append(context, siteName);
 
   const paneNavigation = element("nav", undefined, "monitor-pane-navigation");
   paneNavigation.setAttribute("aria-label", "Хяналтын хэсгүүд");
@@ -161,7 +157,15 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   inspector.setAttribute("aria-label", "Шалгах");
   const navigation = element("div", undefined, "monitor-tabs");
   navigation.setAttribute("role", "group");
-  navigation.setAttribute("aria-label", "Оношлогооны табууд");
+  navigation.setAttribute("aria-label", "Хяналтын табууд");
+  const diagnostics = element("nav", undefined, "monitor-tabs monitor-diagnostic-tabs");
+  diagnostics.setAttribute("aria-label", "Оношлогооны хэсгүүд");
+  diagnostics.hidden = true;
+  const diagnosticControls = new Map([...diagnosticTabs].map(([id, label]) => {
+    const control = button(label, () => { correlation = undefined; switchTab(id); });
+    diagnostics.append(control);
+    return [id, control];
+  }));
   const content = element("div", undefined, "monitor-content");
   const browserList = element("div", undefined, "monitor-list");
   const widgetList = element("div", undefined, "monitor-list");
@@ -209,7 +213,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   image.alt = "Сонгосон Studio браузерын дүрс";
   const outline = element("div", undefined, "monitor-outline");
   outline.hidden = true;
-  const placeholder = empty(emptyMessage ?? "Зураглал табаас Studio сесс нээнэ үү.");
+  const placeholder = empty(emptyMessage ?? "Studio браузерын мэдээлэл ачаалж байна…");
   const messageArea = element("div", undefined, "monitor-view-empty");
   messageArea.append(placeholder);
   surface.append(image, outline);
@@ -219,7 +223,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   let selection;
   let controller = new AbortController();
   let directoryController = new AbortController();
-  let activeTab = openMap ? "map" : "activity";
+  let activeTab = "map";
   let mapState;
   let followedMap = false;
   let directoryDue = true;
@@ -236,8 +240,6 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   let picked;
   let expanded = new Set();
   let filter = "";
-  let storage;
-  let storagePending = false;
   let selectedRun;
   let listed = "";
   let previewGeneration = 0;
@@ -250,7 +252,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   const viewFooter = element("div", undefined, "monitor-view-footer");
   viewFooter.append(viewState, viewStatus, viewSize);
   viewport.append(viewHeader, stage, viewFooter);
-  inspector.append(navigation, content);
+  inspector.append(navigation, diagnostics, content);
   root.append(toolbar, paneNavigation, sidebar, viewport, inspector);
   if (!tenant) {
     sideBody.hidden = navigation.hidden = true;
@@ -258,7 +260,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     content.append(empty("Зүүн жагсаалтаас байгууллагаа сонгоно уу."));
     return { root, dispose() {} };
   }
-  const mapping = mountStudioMap({ tenant, getOrigin: () => origin, request: mapRequest, onState: updateMapState });
+  const mapping = mountStudioMap({ tenant, getOrigin: () => origin, request: mapRequest, onState: updateMapState, monitorCleanup });
   const live = mountStudioLiveView(surface, image, {
     maySend: () => selection?.mode === "control" && !isInputLocked(),
     onFrame: (blob, view) => renderFrame(blob, view, "Studio удирдлага"),
@@ -299,15 +301,10 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     viewStatus.textContent = "";
     viewSize.textContent = "";
   }
-  function openStudio(section = "control") {
-    mapping.showSection(section);
-    showPane("inspector");
-    switchTab("map");
-  }
-
   function updateMapState(state) {
+    const scopeChanged = mapState?.origin !== state.origin || mapState?.audience !== state.audience;
     const changed = mapState?.status !== state.status || mapState?.watching !== state.watching ||
-      mapState?.origin !== state.origin || mapState?.audience !== state.audience;
+      scopeChanged;
     if (changed) {
       directoryDue = true;
       if (!state.watching) followedMap = false;
@@ -315,8 +312,8 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     const showResults = mapState?.status === "scanning" &&
       mapState.origin === state.origin && mapState.audience === state.audience &&
       ["complete", "paused"].includes(state.status) && state.hasResult;
-    const ended = mapState?.active && !state.active && selection?.source === "UI зураглал" &&
-      selection.origin === state.origin && selection.audience === state.audience;
+    const ended = selection?.source === "UI зураглал" && selection.origin === mapState?.origin &&
+      selection.audience === mapState.audience && (scopeChanged || (mapState.active && !state.active));
     const wasLocked = isInputLocked();
     mapState = state;
     if (selection?.mode === "control" && isInputLocked() && !wasLocked) {
@@ -334,16 +331,16 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     mapProgress.dataset.status = state.status;
     mapProgress.hidden = !mapProgress.textContent;
     showMapResult();
-    if (showResults) openStudio("results");
+    if (showResults) switchTab("map");
   }
 
   function showMapResult() {
-    const finished = mapState && ["complete", "paused"].includes(mapState.status) && mapState.hasResult;
-    if (!selection) {
-      if (finished) setFrameState(mapState.message, "Сесс дууссан");
-      else if (mapState?.active) setFrameState(mapState.message, "Studio");
-      else setFrameState("Зураглал табаас Studio сесс нээнэ үү.", "Сесс сонгоогүй");
-    }
+    if (selection) return;
+    if (!tenant.enabled) setFrameState("Байгууллага идэвхгүй.", "Сесс боломжгүй");
+    else if (!availableSites.length) setFrameState("Бүртгэлтэй SaaS сайт алга.", "Сесс боломжгүй");
+    else if (!origin) setFrameState("Зүүн жагсаалтаас сайтаа сонгоно уу.", "Сайт сонгоогүй");
+    else if (mapState?.message) setFrameState(mapState.message, "Studio");
+    else setFrameState("Сайтын идэвхтэй Studio сесс алга.", "Сесс сонгоогүй");
   }
 
   function showOutline() {
@@ -370,17 +367,24 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     drawContent();
     showOutline();
     if (tab === "dom" && !dom) void loadDom();
-    if (tab === "storage" && !storage) void loadStorage();
   }
   function drawTabs() {
     const focused = navigation.contains(document.activeElement) ? document.activeElement.dataset.inspectorTab : undefined;
-    navigation.replaceChildren(...tabs.filter(([id]) => id === "map" ||
-      (selection && (!selection.widget || id === "activity"))).map(([id, label]) => {
-      const control = button(label, () => { correlation = undefined; switchTab(id); });
+    const choices = [["map", "Зураглал"]];
+    if (selection) choices.push(["activity", "Үйлдэл"]);
+    if (selection && !selection.widget) choices.push(["diagnostics", "Оношлогоо"]);
+    const inspecting = diagnosticTabs.has(activeTab);
+    navigation.replaceChildren(...choices.map(([id, label]) => {
+      const control = button(label, () => {
+        correlation = undefined;
+        switchTab(id === "diagnostics" ? (inspecting ? activeTab : "dom") : id);
+      });
       control.dataset.inspectorTab = id;
-      control.setAttribute("aria-pressed", String(id === activeTab));
+      control.setAttribute("aria-pressed", String(id === activeTab || (id === "diagnostics" && inspecting)));
       return control;
     }));
+    diagnostics.hidden = !inspecting;
+    for (const [id, control] of diagnosticControls) control.setAttribute("aria-pressed", String(activeTab === id));
     if (focused && !navigation.hidden) navigation.querySelector(`[data-inspector-tab="${focused}"]`)?.focus({ preventScroll: true });
   }
   function select(item, widget, { follow = false } = {}) {
@@ -389,12 +393,12 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     selection = item ? { ...item, widget } : undefined;
     after = 0;
     records = [];
-    dom = picked = storage = revision = selectedRun = correlation = actionHighlight = undefined;
+    dom = picked = revision = selectedRun = correlation = actionHighlight = undefined;
     expanded = new Set();
     expandedEvents.clear();
     content.scrollTop = 0;
     filter = source = outcome = "";
-    domPending = domError = storagePending = false;
+    domPending = domError = false;
     previewGeneration++;
     if (!follow || !item || widget || !["map", "activity"].includes(activeTab)) {
       activeTab = activeTab === "map" || !item ? "map" : "activity";
@@ -403,7 +407,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     setAddress(item ? item.url ?? item.origin : "");
     resetFrame(widget ? "Widget-ийн зааврын алхмууд баруун талд харагдана."
       : item ? "Браузерын дүрс ачаалж байна…"
-        : "Studio браузер нээгээд сессээ сонгоно уу.", item ? widget ? "Widget-ийн түүх" : "Холбогдож байна" : "Сесс сонгоогүй");
+        : "Сайтын идэвхтэй Studio сесс алга.", item ? widget ? "Widget-ийн түүх" : "Холбогдож байна" : "Сесс сонгоогүй");
     syncLive();
     if (!follow) showPane(item ? widget ? "inspector" : "viewport" : "sessions");
     showMapResult();
@@ -651,24 +655,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     if (!selection.widget && (selection.mode === "control" || selection.mode === "waiting")) {
       content.replaceChildren(empty("Studio нэвтрэх бэлтгэл дуусмагц оношлогоо гарна."));
     } else if (activeTab === "dom") content.replaceChildren(domView());
-    else if (activeTab === "storage") {
-      const refresh = button("Шинэчлэх", () => { void loadStorage(); });
-      refresh.disabled = storagePending;
-      content.replaceChildren(refresh);
-      if (!storage) content.append(empty(storagePending ? "Уншиж байна…" : "Storage одоогоор боломжгүй."));
-      else for (const [name, keys] of Object.entries(storage)) {
-        content.append(element("h3", `${name} · ${keys.length}`), keys.length ? fields(keys.map((key, index) => [String(index + 1), key])) : empty("Түлхүүр алга."));
-      }
-    } else content.replaceChildren(eventView());
-  }
-  async function loadStorage() {
-    if (!selection || selection.widget || selection.mode === "control" || selection.mode === "waiting" || storagePending) return;
-    const { signal } = controller;
-    storagePending = true;
-    drawContent();
-    try { storage = await request(sessionResource("storage"), signal); }
-    catch { if (!signal.aborted) storage = undefined; }
-    finally { if (!signal.aborted) { storagePending = false; if (activeTab === "storage") drawContent(); } }
+    else content.replaceChildren(eventView());
   }
   async function loadDom(reset = false, cursor) {
     if (!selection || selection.widget || selection.mode === "control" || selection.mode === "waiting" || domPending) return;
@@ -714,7 +701,6 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
   }
   function selectOrigin(value) {
     if (origin === value) return;
-    const wasMapping = activeTab === "map";
     origin = value;
     directoryController.abort();
     directoryController = new AbortController();
@@ -725,8 +711,8 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     listed = "";
     showSite();
     select(undefined, false, { follow: true });
-    if (!wasMapping) switchTab("activity");
     mapping.syncOrigin();
+    showPane(origin ? "viewport" : "sessions");
     showDirectoryLoading();
   }
 
@@ -749,6 +735,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
         latestDirectory = directory;
         lastDirectory = Date.now();
         if (selection && !(selection.widget ? latestDirectory.runs : latestDirectory.sessions).some(row => row.id === selection.id)) {
+          followedMap = false;
           select(undefined, false, { follow: true });
         }
         const visible = latestDirectory.sessions.filter(item => !origin || item.origin === origin);
@@ -760,7 +747,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
             select(matched, false, { follow: true });
             showPane("viewport");
           }
-        } else if (firstDirectory && !selection && visible.length === 1 && !mapState?.watching) {
+        } else if (!origin && firstDirectory && !selection && visible.length === 1) {
           select(visible[0], false, { follow: true });
         }
         const chosenBrowser = selection && !selection.widget && visible.find(item => item.id === selection.id);
@@ -770,7 +757,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
           resetFrame("Браузерын дүрс ачаалж байна…");
           syncLive();
           drawContent();
-          if (activeTab === "storage") void loadStorage();
+          if (activeTab === "dom" && !dom) void loadDom();
         }
         firstDirectory = false;
         displayLists(latestDirectory);
@@ -792,7 +779,7 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
       const packet = await request(sessionResource("events") + `?after=${after}`, signal);
       if (signal.aborted) return;
       if (revision !== packet.revision) {
-        if (revision !== undefined) { dom = picked = storage = undefined; domError = false; resetFrame("Хуудас шинэчлэгдэж байна…"); }
+        if (revision !== undefined) { dom = picked = undefined; domError = false; resetFrame("Хуудас шинэчлэгдэж байна…"); }
         revision = packet.revision;
       }
       if (activeTab === "dom" && !dom && !domPending && !domError) void loadDom();
@@ -862,8 +849,9 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     await tick();
     if (!disposed) timer = setTimeout(loop, mapState?.watching && !selection ? 500 : 1000);
   }
-  if (openMap) openStudio();
-  else { drawTabs(); drawContent(); }
+  if (origin) showPane(tenant.enabled ? "viewport" : "inspector");
+  drawTabs();
+  drawContent();
   mapping.syncOrigin();
   showDirectoryLoading();
   void loop();
@@ -871,11 +859,11 @@ export function mountMonitor(tenant, { organizations, tenantId, openMap, mapRequ
     disposed = true;
     document.removeEventListener("visibilitychange", onVisibility);
     stageObserver.disconnect();
-    mapping.dispose();
     live.show(undefined);
     clearTimeout(timer);
     controller.abort();
     directoryController.abort();
     resetFrame("");
+    return mapping.dispose();
   } };
 }

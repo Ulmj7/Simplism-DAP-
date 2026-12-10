@@ -64,18 +64,13 @@ function mapDiff(previous, current) {
   return details;
 }
 
-function guideUsage(usage, selectPage) {
-  const report = node("section", undefined, "map-state");
-  report.append(node("h2", "Сүүлийн 30 хоногийн заавар"));
+function guideUsage(usage) {
+  const report = node("details", undefined, "map-state");
+  report.append(node("summary", "Сүүлийн 30 хоногийн заавар"));
   report.append(node("p", `${usage.started ?? 0} эхэлсэн · ${usage.completed ?? 0} зорьсон элементдээ хүрсэн · ${usage.stopped ?? 0} зогссон`));
   for (const entry of usage.failures ?? []) {
     const item = node("div", undefined, "actions");
     item.append(node("p", `Хувилбар ${entry.revision} · алхам ${entry.step + 1} · ${entry.label || "Өмнөх элементийн ID"} · ${feedbackReasons[entry.reason]} · ${entry.count} удаа`));
-    if (entry.seed) {
-      const inspect = node("button", `${entry.seed} замыг сонгох`);
-      inspect.addEventListener("click", () => selectPage(entry.seed));
-      item.append(inspect);
-    }
     report.append(item);
   }
   return report;
@@ -87,7 +82,16 @@ function mapResults(saved, draft) {
   const paths = new Set(map.states.map(state => state.page));
   const discovered = new Set([...paths, ...map.transitions.map(edge => edge.action.href), ...(draft?.pending ?? []).map(action => action.href)].filter(Boolean));
   const confirmed = map.transitions.filter(transition => transition.status === "observed").length;
-  const summary = node("p", `Олдсон ${discovered.size} хуудаснаас ${paths.size}-г уншсан · ${map.states.length} төлөв · ${confirmed} баталгаажсан шилжилт · ${map.transitions.length - confirmed} баталгаажаагүй`);
+  const summary = node("dl", undefined, "studio-map-summary");
+  for (const [label, value] of [
+    ["Уншсан хуудас", `${paths.size} / ${discovered.size}`],
+    ["Дэлгэцийн төлөв", map.states.length],
+    ["Баталгаажсан шилжилт", `${confirmed} / ${map.transitions.length}`],
+  ]) {
+    const metric = node("div");
+    metric.append(node("dt", label), node("dd", value));
+    summary.append(metric);
+  }
   const version = node("p", saved ? `Ашиглаж буй хувилбар ${saved.revision} · ${new Date(saved.updatedAt).toLocaleString("mn")}`
     : "Эхний хувилбар уншиж байна.", "secondary");
   const content = [summary, version];
@@ -129,94 +133,48 @@ function mapResults(saved, draft) {
 }
 
 
-const tabs = [["control", "Удирдлага"], ["results", "Үр дүн"], ["settings", "Тохиргоо"]];
 const activeStatuses = new Set(["preparing", "ready", "scanning"]);
 const validAudience = /^[a-z][a-z0-9-]{0,40}$/u;
 const retryMessage = "Зураглалын мэдээллийг авч чадсангүй. Дахин оролдоно уу.";
 
-export function mountStudioMap({ tenant, getOrigin, request, onState }) {
+export function mountStudioMap({ tenant, getOrigin, request, onState, monitorCleanup }) {
   const panel = node("section", undefined, "studio-map");
-  const navigation = node("div", undefined, "studio-map-tabs");
-  navigation.setAttribute("role", "group");
-  navigation.setAttribute("aria-label", "Зураглалын хэсгүүд");
-
-  const scopeHint = node("p", "Зүүн жагсаалтаас зураглах SaaS сайтаа сонгоно уу.", "monitor-empty");
+  const scopeHint = node("p", tenant.allowedOrigins?.length
+    ? "Зүүн жагсаалтаас зураглах SaaS сайтаа сонгоно уу."
+    : "Бүртгэлтэй SaaS сайт алга.", "monitor-empty");
   const work = node("div", undefined, "studio-map-work");
   const feedback = node("p", "", "studio-map-status");
   feedback.setAttribute("role", "status");
-  const retry = node("button", "Дахин ачаалах");
-  retry.type = "button";
-  retry.hidden = true;
-
-  const control = node("div", undefined, "studio-map-section");
+  const tools = node("div", undefined, "studio-map-tools");
   const audienceLabel = node("label", "Зураглалын эрх");
+  audienceLabel.hidden = true;
   const audience = node("input");
   audience.value = "public";
   audience.setAttribute("list", "studio-map-audiences");
   const options = node("datalist");
   options.id = "studio-map-audiences";
   audienceLabel.append(audience, options);
-  const pathLabel = node("label", "Эхлэх зам");
-  const startPath = node("input");
-  startPath.placeholder = "/settings";
-  pathLabel.append(startPath, node("small", "Хоосон бол нүүр хуудас эсвэл Studio-д нээлттэй хуудсаас эхэлнэ."));
   const actions = node("div", undefined, "studio-map-actions");
   const commands = new Map([
-    ["prepare", "Studio браузер нээх"], ["start", "Зураглал үүсгэх"], ["resume", "Үргэлжлүүлэх"], ["close", "Зогсоох"],
+    ["start", "Зураглал үүсгэх"], ["resume", "Үргэлжлүүлэх"], ["close", "Зогсоох"],
   ].map(([action, label]) => {
-    const button = node("button", label, action === "start" ? "primary" : undefined);
+    const button = node("button", label);
     button.type = "button";
+    button.hidden = true;
     button.addEventListener("click", () => { void command(action); });
     actions.append(button);
     return [action, button];
   }));
-  const roleSetup = node("button", "Эрхийн тохиргоо нээх");
-  roleSetup.type = "button";
-  roleSetup.addEventListener("click", () => showSection("settings"));
-  control.append(audienceLabel, roleSetup, pathLabel, actions);
+  const retry = node("button", "Дахин оролдох");
+  retry.type = "button";
+  retry.hidden = true;
+  actions.append(retry);
+  tools.append(audienceLabel, actions);
 
   const results = node("div", undefined, "studio-map-section");
   results.append(node("p", "Үр дүн ачаалж байна…", "monitor-empty"));
-  const settings = node("div", undefined, "studio-map-section");
-  const endpointLabel = node("label", "SaaS-ийн эрхийн endpoint");
-  const endpoint = node("input");
-  endpoint.placeholder = "/api/dap/role";
-  endpointLabel.append(endpoint);
-  const keyLabel = node("label", "Ed25519 нийтийн түлхүүр");
-  const publicKey = node("textarea");
-  publicKey.rows = 3;
-  publicKey.placeholder = "-----BEGIN PUBLIC KEY-----";
-  keyLabel.append(publicKey);
-  const keyStatus = node("p", "", "studio-map-status");
-  keyStatus.setAttribute("role", "status");
-  const saveKey = node("button", "Эрхийн тохиргоо хадгалах");
-  const removeKey = node("button", "Эрхийн тохиргоо салгах");
-  saveKey.type = removeKey.type = "button";
-  const keyActions = node("div", undefined, "studio-map-actions");
-  keyActions.append(saveKey, removeKey);
-  const token = node("details", undefined, "map-state");
-  token.append(node("summary", "SaaS-аас буцаах JWT"),
-    node("p", "Endpoint нь нэвтэрсэн хэрэглэгчийн сессийг шалгаж, EdDSA-аар гарын үсэг зурсан { token } буцаана."),
-    node("p", `aud = ${tenant.installationId} · origin = SaaS-ийн хаяг · role = эрхийн нэр · iat, exp = Unix секунд · 5 минут хүртэл`));
-  settings.append(endpointLabel, keyLabel, keyActions, keyStatus, token);
-
-  const sections = { control, results, settings };
-  const sectionButtons = new Map(tabs.map(([id, label]) => {
-    const button = node("button", label);
-    button.type = "button";
-    button.addEventListener("click", () => showSection(id));
-    navigation.append(button);
-    return [id, button];
-  }));
-  function showSection(id) {
-    for (const [key, button] of sectionButtons) {
-      button.setAttribute("aria-pressed", String(key === id));
-      sections[key].hidden = key !== id;
-    }
-  }
-  work.append(navigation, feedback, retry, control, results, settings);
+  work.append(feedback, tools, results);
   panel.append(scopeHint, work);
-  showSection("control");
 
   let scope = new AbortController();
   let timer;
@@ -227,8 +185,13 @@ export function mountStudioMap({ tenant, getOrigin, request, onState }) {
   let pending = false;
   let reading = false;
   let pendingAction;
-  let configuredOrigin;
+  let roleConfigured = false;
   let disposed = false;
+  let automaticStep;
+  let automaticJob;
+  let preferSaved = false;
+  let posting;
+  let cleanup = monitorCleanup;
 
   function update() {
     const hasOrigin = Boolean(getOrigin());
@@ -240,24 +203,30 @@ export function mountStudioMap({ tenant, getOrigin, request, onState }) {
     const configured = Boolean(data?.roleEndpoint);
     work.hidden = !hasOrigin;
     scopeHint.hidden = hasOrigin;
-    const message = error || (ready && name !== "public"
-      ? "Гол хэсэгт SaaS-д зөв эрхээр нэвтэрсний дараа «Зураглал үүсгэх» дээр дарна уу."
-      : discoveryStatuses[status] || (!data ? "Зураглалын мэдээлэл ачаалж байна…" : ""));
+    let message = discoveryStatuses[status] || (!data ? "Зураглалын мэдээлэл ачаалж байна…" : "");
+    if (!tenant.enabled) message = "Байгууллага идэвхгүй.";
+    else if (pendingAction === "prepare") message = discoveryStatuses.preparing;
+    else if (pendingAction === "start" || pendingAction === "resume") message = "Зураглал эхлүүлж байна…";
+    else if (ready && name !== "public") message = "Голын браузерт сонгосон эрхээрээ нэвтрээд зураглалаа эхлүүлнэ үү.";
+    message = error || message;
     if (feedback.textContent !== message) feedback.textContent = message;
     feedback.dataset.status = error ? "failed" : status;
     feedback.hidden = !feedback.textContent;
-    retry.hidden = !error || active || pending;
-    roleSetup.hidden = Boolean(!data || name === "public" || !validAudience.test(name) || configured);
-    commands.get("prepare").disabled = unavailable || busy || ready || (name !== "public" && !configured);
-    commands.get("start").disabled = unavailable || busy || (name !== "public" && !ready);
-    commands.get("resume").hidden = !data?.draft;
-    commands.get("resume").disabled = commands.get("start").disabled;
-    commands.get("close").hidden = !active && !pendingAction;
-    commands.get("close").disabled = pending || !active;
-    audience.disabled = active || pending;
-    startPath.disabled = busy;
-    saveKey.disabled = busy || ready || !data || !tenant.enabled;
-    removeKey.disabled = saveKey.disabled || !configured;
+    const canScan = !unavailable && !busy && (name === "public" || (configured && ready));
+    const start = commands.get("start");
+    start.hidden = !canScan || Boolean(data?.draft && !data.saved) || Boolean(automaticStep && !error && !ready);
+    start.textContent = data?.saved ? "Зураглалыг шинэчлэх" : status === "failed" ? "Дахин оролдох" : "Зураглал үүсгэх";
+    const resume = commands.get("resume");
+    resume.hidden = !canScan || !data.draft || Boolean(automaticStep && !error && !ready);
+    const stop = commands.get("close");
+    stop.hidden = status !== "preparing" && status !== "scanning";
+    stop.disabled = pending;
+    retry.hidden = pending || active || !tenant.enabled ||
+      !(error || (name !== "public" && configured) || status === "access-required" || data?.saved);
+    retry.textContent = error ? "Дахин оролдох" : "Браузерт дахин холбогдох";
+    audienceLabel.hidden = !roleConfigured;
+    audience.disabled = busy;
+    tools.hidden = audienceLabel.hidden && [...commands.values(), retry].every(button => button.hidden);
     onState({ origin: getOrigin(), audience: name, status, active, watching: active || Boolean(pendingAction && pendingAction !== "close"),
       inputLocked: status === "scanning" || Boolean(pendingAction && pendingAction !== "prepare"),
       message: feedback.textContent, hasResult: Boolean(data?.saved || data?.draft) });
@@ -269,15 +238,11 @@ export function mountStudioMap({ tenant, getOrigin, request, onState }) {
   }
 
   function renderResult() {
-    const key = JSON.stringify([data.saved?.revision, data.draft?.map.states.map(state => state.id),
-      data.draft?.pending, data.usage]);
+    const draft = preferSaved && data.saved ? null : data.draft;
+    const key = JSON.stringify([data.saved?.revision, draft?.map.states.map(state => state.id), draft?.pending, data.usage]);
     if (key === rendered) return;
     rendered = key;
-    results.replaceChildren(...mapResults(data.saved, data.draft), guideUsage(data.usage, page => {
-      startPath.value = page;
-      showSection("control");
-      startPath.focus();
-    }));
+    results.replaceChildren(...mapResults(data.saved, draft), guideUsage(data.usage));
   }
 
   async function read(signal) {
@@ -292,11 +257,7 @@ export function mountStudioMap({ tenant, getOrigin, request, onState }) {
       option.value = name;
       return option;
     }));
-    if (configuredOrigin !== getOrigin()) {
-      configuredOrigin = getOrigin();
-      endpoint.value = data.roleEndpoint || "";
-      keyStatus.textContent = data.roleEndpoint ? "Эрхийн тохиргоо идэвхтэй." : "";
-    }
+    roleConfigured = Boolean(data.roleEndpoint);
     renderResult();
   }
 
@@ -310,39 +271,92 @@ export function mountStudioMap({ tenant, getOrigin, request, onState }) {
     }
     clearTimeout(timer);
     reading = true;
-    try { await read(signal); }
+    try {
+      await cleanup;
+      if (!signal.aborted) await read(signal);
+    }
     catch (cause) { if (!signal.aborted) error = cause.message || retryMessage; }
     finally {
       if (!signal.aborted) {
         reading = false;
         update();
         schedule();
+        advanceAutomatically();
       }
     }
+  }
+
+  function releaseJob() {
+    const job = automaticJob;
+    const commandInFlight = posting;
+    automaticJob = posting = undefined;
+    if (job) {
+      cleanup = cleanup.then(async () => {
+        await commandInFlight?.catch(() => {});
+        if (!job.id) return;
+        await request("", { method: "POST", body: {
+          action: "close", origin: job.origin, audience: job.audience, jobId: job.id,
+        } }).catch(() => {});
+      });
+    }
+    return cleanup;
+  }
+
+  function advanceAutomatically() {
+    if (!automaticStep || !data || error || pending || disposed) return;
+    const step = automaticStep;
+    if (step === "reconnect") {
+      automaticStep = undefined;
+      if (!activeStatuses.has(status)) void command("prepare", step);
+      return;
+    }
+    if (step === "afterScan") {
+      if (activeStatuses.has(status)) return;
+      automaticStep = undefined;
+      if (status === "complete" || status === "paused") void command("prepare", step);
+      return;
+    }
+    if (status === "scanning") {
+      automaticStep = "afterScan";
+      return;
+    }
+    automaticStep = undefined;
+    if (activeStatuses.has(status)) return;
+    const restricted = audience.value.trim() !== "public";
+    if (restricted && !data.roleEndpoint) return;
+    const action = restricted || data.saved ? "prepare" : data.draft ? "resume" : "start";
+    if (action !== "prepare") automaticStep = "afterScan";
+    void command(action, step);
   }
 
   function changeScope({ system = false } = {}) {
     scope.abort();
     scope = new AbortController();
+    releaseJob();
     clearTimeout(timer);
     pending = reading = false;
     pendingAction = undefined;
     status = "idle";
     error = "";
     data = rendered = undefined;
+    preferSaved = system;
+    automaticStep = tenant.enabled && getOrigin() ? "initial" : undefined;
     results.replaceChildren(node("p", "Үр дүн ачаалж байна…", "monitor-empty"));
     if (system) {
-      configuredOrigin = undefined;
+      roleConfigured = false;
       audience.value = "public";
-      startPath.value = publicKey.value = endpoint.value = keyStatus.textContent = "";
       options.replaceChildren();
     }
     update();
     void refresh();
   }
 
-  async function command(action) {
-    if (pending || commands.get(action).disabled) return;
+  async function command(action, retryStep) {
+    if (pending || disposed || (!retryStep && commands.get(action).hidden)) return;
+    if (!retryStep) {
+      const scan = action === "start" || action === "resume";
+      automaticStep = scan && audience.value.trim() === "public" ? "afterScan" : undefined;
+    }
     clearTimeout(timer);
     scope.abort();
     scope = new AbortController();
@@ -352,64 +366,56 @@ export function mountStudioMap({ tenant, getOrigin, request, onState }) {
     pendingAction = action;
     error = "";
     update();
+    const origin = getOrigin();
+    const name = audience.value.trim();
+    const job = action === "close" ? automaticJob : (automaticJob ??= { origin, audience: name });
+    let accepted = false;
     try {
-      const seed = action === "start" || action === "prepare" ? startPath.value.trim() : "";
-      const result = await request("", { method: "POST", signal, body: {
-        origin: getOrigin(), audience: audience.value.trim(), action, ...(seed ? { startPath: seed } : {}),
-      } });
+      // Keep the POST alive after navigation so cleanup can close the exact accepted job.
+      const submitted = request("", { method: "POST", body: {
+        origin, audience: name, action, ...(action === "close" && job?.id ? { jobId: job.id } : {}),
+      } }).then(result => {
+        if (job) job.id = result.jobId;
+        return result;
+      });
+      posting = submitted;
+      const result = await submitted;
+      accepted = true;
       if (signal.aborted) return;
+      if (action === "start" || action === "resume") preferSaved = false;
       status = result.status;
       pendingAction = undefined;
       update();
       await read(signal);
     } catch (cause) {
-      if (!signal.aborted) error = cause.message || retryMessage;
+      if (!signal.aborted) {
+        if (!accepted) automaticStep = retryStep;
+        error = cause.message || retryMessage;
+      }
     } finally {
       if (!signal.aborted) {
         pending = false;
         pendingAction = undefined;
         update();
         schedule();
+        advanceAutomatically();
       }
     }
   }
 
-  async function configureKey(remove) {
-    if (pending) return;
-    clearTimeout(timer);
-    scope.abort();
-    scope = new AbortController();
-    const { signal } = scope;
-    reading = false;
-    pending = true;
-    update();
-    try {
-      await request("", { method: "POST", signal, body: {
-        origin: getOrigin(), action: "key", publicKey: remove ? null : publicKey.value.trim(),
-        endpoint: endpoint.value.trim() || "/api/dap/role",
-      } });
-      if (signal.aborted) return;
-      publicKey.value = "";
-      configuredOrigin = undefined;
-      await read(signal);
-    } catch (cause) {
-      if (!signal.aborted) keyStatus.textContent = cause.message || retryMessage;
-    } finally {
-      if (!signal.aborted) {
-        pending = false;
-        update();
-        schedule();
-      }
-    }
-  }
-
-  retry.addEventListener("click", () => { void refresh(); });
+  retry.addEventListener("click", () => {
+    if (!error) automaticStep = "reconnect";
+    void refresh();
+  });
   audience.addEventListener("change", () => changeScope());
-  saveKey.addEventListener("click", () => { void configureKey(false); });
-  removeKey.addEventListener("click", () => { void configureKey(true); });
   return {
-    panel, showSection,
+    panel,
     syncOrigin: () => changeScope({ system: true }),
-    dispose() { disposed = true; clearTimeout(timer); scope.abort(); },
+    dispose() {
+      disposed = true;
+      clearTimeout(timer);
+      scope.abort();
+      return releaseJob();
+    },
   };
 }

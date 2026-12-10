@@ -16,16 +16,20 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 export const uiTargetDigest = ({ page, section, role, name, marker }: UiTarget) => hash(JSON.stringify([page, section, role, name, marker]));
 const stopWords = new Set(["хаана", "яаж", "хэрхэн", "вэ", "бэ", "байна", "байдаг", "надад", "how", "where", "what", "the", "do", "can", "please", "is", "to"]);
 const actionTerms = [
-  /^(?:шинэ|үүсгэ|нэмэх|create|add|new)/u,
+  /^(?:шинэ|үүсгэ|нэмэ|бүртгүүл|create|add|new|register)/u,
   /^(?:засах|өөрчлөх|edit|update)/u,
   /^(?:хадгала|save)/u,
   /^(?:устга|delete|remove)/u,
+  /^(?:татах|татаж|татна|татмаар|буулга|download|export)/u,
 ];
 const equivalents = [
   ...actionTerms,
-  /^(?:нэхэмжлэх|invoice)/u,
-  /^(?:тайлан|report)/u,
-  /^(?:тохиргоо|setting)/u,
+  /^(?:нэхэмжлэх|invoice|bill(?:s|ing)?$)/u,
+  /^(?:санхүү|төлбөр|finance|payment|billing)/u,
+  /^(?:тайлан|report|statement)/u,
+  /^(?:тохиргоо|setting|preferences)/u,
+  /^(?:профайл|хувийн|profile|account)/u,
+  /^(?:захиал|order)/u,
 ];
 const terms = (text: string) => [...new Set(text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]{2,32}/gu) ?? [])]
   .filter(word => !stopWords.has(word)).slice(0, 24);
@@ -40,14 +44,42 @@ function relevance(target: UiTarget, query: string[]): number {
   const values = name.map(word => match(word, query));
   const matched = values.filter(Boolean).length;
   if (!matched) return 0;
-  const section = terms(target.section.join(" "))
-    .filter(word => match(word, query) > 0 && match(word, name) === 0).length;
-  return values.reduce((total, score) => total + score, 0) * 10 + (matched === name.length ? 6 : 0) + section * 7;
+  const context = terms([...target.section, target.page].join(" "))
+    .filter(word => match(word, query) > 0 && match(word, name) === 0);
+  return values.reduce((total, score) => total + score, 0) * 10 + (matched === name.length ? 6 : 0) + context.length * 7;
 }
 
 export function planMapGuide(map: DiscoveredUiMap, query: string, page: string, controls: readonly string[], maxTransitions = 8): MapGuideResult {
   const question = terms(query);
   if (!question.length) return { kind: "unmapped" };
+  if (question.includes("pdf") && question.some(word => /^(?:авах|авмаар|болго|хуулбар|get|copy)/u.test(word))) {
+    question.push("download");
+  }
+  const { starts, reachable } = guideGraph(map, page, controls, maxTransitions);
+  if (!starts.length) return { kind: "unmapped" };
+
+  function fromStart(start: string): MapGuideResult {
+    let bestScore = 0;
+    const best = new Map<string, MapGuideStep[]>();
+    for (const { target, matches, steps } of reachable(start)) {
+      const score = relevance(matches[0]!, question);
+      if (!score || score < bestScore) continue;
+      if (score > bestScore) { best.clear(); bestScore = score; }
+      if (matches.length !== 1) { best.set(target, []); continue; }
+      if (!best.has(target)) best.set(target, steps);
+    }
+    if (!best.size) return { kind: "unmapped" };
+    const steps = best.values().next().value;
+    return best.size === 1 && steps?.length ? { kind: "route", steps } : { kind: "clarify" };
+  }
+
+  const answer = fromStart(starts[0]!);
+  return starts.slice(1).some(start => JSON.stringify(fromStart(start)) !== JSON.stringify(answer))
+    ? { kind: "clarify" } : answer;
+}
+
+
+function guideGraph(map: DiscoveredUiMap, page: string, controls: readonly string[], maxTransitions: number) {
   const live = new Set(controls);
   const states = new Map(map.states.map(state => {
     const targets = new Map<string, UiTarget[]>();
@@ -70,7 +102,6 @@ export function planMapGuide(map: DiscoveredUiMap, query: string, page: string, 
     if (score > bestOverlap) { bestOverlap = score; starts = [id]; }
     else if (score === bestOverlap) starts.push(id);
   }
-  if (!starts.length) return { kind: "unmapped" };
 
   const edges = new Map<string, Array<{ to: string; step: MapGuideStep }>>();
   for (const edge of map.transitions) {
@@ -87,21 +118,15 @@ export function planMapGuide(map: DiscoveredUiMap, query: string, page: string, 
     edges.set(edge.from, outgoing);
   }
 
-  function fromStart(start: string): MapGuideResult {
+  function* reachable(start: string) {
     const queue: Array<{ state: string; steps: MapGuideStep[] }> = [{ state: start, steps: [] }];
     const visited = new Set([start]);
-    let bestScore = 0;
-    const best = new Map<string, MapGuideStep[]>();
     for (const { state: id, steps } of queue) {
       const state = states.get(id)!;
       for (const [target, matches] of state.targets) {
-        if (id === start && !live.has(target)) continue;
-        const score = relevance(matches[0]!, question);
-        if (!score || score < bestScore) continue;
-        if (score > bestScore) { best.clear(); bestScore = score; }
-        // An indistinguishable target stays in the running so a lower-ranked control cannot replace it.
-        if (matches.length !== 1) { best.set(target, []); continue; }
-        if (!best.has(target)) best.set(target, [...steps, { kind: "target", page: state.page, target }]);
+        if (id !== start || live.has(target)) {
+          yield { target, matches, steps: [...steps, { kind: "target", page: state.page, target } satisfies MapGuideStep] };
+        }
       }
       if (steps.length >= maxTransitions) continue;
       for (const edge of edges.get(id) ?? []) {
@@ -110,12 +135,23 @@ export function planMapGuide(map: DiscoveredUiMap, query: string, page: string, 
         queue.push({ state: edge.to, steps: [...steps, edge.step] });
       }
     }
-    if (!best.size) return { kind: "unmapped" };
-    const steps = best.values().next().value;
-    return best.size === 1 && steps?.length ? { kind: "route", steps } : { kind: "clarify" };
   }
+  return { starts, reachable };
+}
 
-  const answer = fromStart(starts[0]!);
-  return starts.slice(1).some(start => JSON.stringify(fromStart(start)) !== JSON.stringify(answer))
-    ? { kind: "clarify" } : answer;
+/** Only expose targets reachable by the same verified path from every plausible starting state. */
+export function reachableMapTargets(map: DiscoveredUiMap, page: string, controls: readonly string[]) {
+  const { starts, reachable } = guideGraph(map, page, controls, 16);
+  const paths = starts.map(start => {
+    const candidates = new Map<string, { target: UiTarget; steps: MapGuideStep[] }>();
+    const ambiguous = new Set<string>();
+    for (const { target, matches, steps } of reachable(start)) {
+      if (matches.length !== 1) ambiguous.add(target);
+      else if (!candidates.has(target)) candidates.set(target, { target: matches[0]!, steps });
+    }
+    for (const target of ambiguous) candidates.delete(target);
+    return candidates;
+  });
+  return [...(paths[0] ?? [])].filter(([id, candidate]) =>
+    paths.every(path => JSON.stringify(path.get(id)?.steps) === JSON.stringify(candidate.steps)));
 }

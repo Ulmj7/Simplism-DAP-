@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Installation, PlatformStore } from "../platform/store.js";
@@ -14,6 +15,7 @@ import { uiTargetDigest } from "./ui-map-guide.js";
 
 type JobStatus = "preparing" | "ready" | "scanning" | "complete" | "paused" | "access-required" | "failed";
 interface Job {
+  id: string;
   owner: string;
   detachMonitor?: () => void;
   tenantId: string;
@@ -31,7 +33,8 @@ interface Job {
 const originField = z.string().min(1).max(190);
 const readQuery = z.strictObject({ origin: originField, audience: audienceName.default("public") });
 const requestBody = z.discriminatedUnion("action", [
-  readQuery.extend({ action: z.enum(["prepare", "start", "resume", "close"]), startPath: discoveryPath.optional() }),
+  readQuery.extend({ action: z.enum(["prepare", "start", "resume"]), startPath: discoveryPath.optional() }),
+  readQuery.extend({ action: z.literal("close"), jobId: uuid.optional(), startPath: discoveryPath.optional() }),
   z.strictObject({ origin: originField, action: z.literal("key"), publicKey: z.string().max(512).nullable(), endpoint: roleEndpoint.default("/api/dap/role") }),
 ]);
 const active = (job: Job | undefined) => job && ["preparing", "ready", "scanning"].includes(job.status);
@@ -198,17 +201,21 @@ export function registerUiMapRoutes(
     const owner = operator(req)?.userId;
     if (!owner) return reply.code(403).send({ error: "forbidden" });
     if (action === "close") {
-      if (same(current, installation, origin, audience) && current.owner === owner) await close(current);
+      const { jobId } = body.data;
+      if (same(current, installation, origin, audience) && current.owner === owner &&
+          (!jobId || current.id === jobId)) await close(current);
       return { status: "idle" };
     }
     if (!installation.enabled) return reply.code(409).send({ error: "discovery_disabled" });
     if (audience === "legacy") return reply.code(422).send({ error: "invalid_audience" });
     if (audience !== "public" && !await operations.roleConfig(installation, origin)) return reply.code(409).send({ error: "role_key_required" });
     if (startPath && (!allowText(startPath) || new URL(startPath, origin).origin !== origin)) return reply.code(422).send({ error: "invalid_discovery" });
-    const prepared = same(current, installation, origin, audience) && current.owner === owner && current.status === "ready" && action !== "prepare" ? current : undefined;
+    const prepared = same(current, installation, origin, audience) && current.owner === owner &&
+      current.status === "ready" && !current.abort.signal.aborted && action !== "prepare" ? current : undefined;
     if (active(current) && !prepared) return reply.code(409).send({ error: "discovery_busy" });
     if (audience !== "public" && action !== "prepare" && !prepared) return reply.code(409).send({ error: "studio_login_required" });
-    const job: Job = prepared ?? { owner, tenantId: installation.tenantId, origin, audience, status: "preparing", abort: new AbortController(), control: new AbortController() };
+    const job: Job = prepared ?? { id: randomUUID(), owner, tenantId: installation.tenantId, origin, audience,
+      status: "preparing", abort: new AbortController(), control: new AbortController() };
     current = job;
     clearTimeout(job.timer);
     if (action === "prepare") job.task = prepare(job, installation, startPath);
@@ -217,6 +224,6 @@ export function registerUiMapRoutes(
       job.control.abort();
       job.task = scan(job, installation, Boolean(prepared), action === "resume", startPath);
     }
-    return reply.code(202).send({ status: job.status });
+    return reply.code(202).send({ status: job.status, jobId: job.id });
   });
 }

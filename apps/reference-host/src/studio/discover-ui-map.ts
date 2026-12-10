@@ -45,7 +45,8 @@ function toSample(observation: DiscoveryObservation, allowText: (text: string) =
   if ("access" in observation) return observation;
   const { page, truncated, expanded } = observation;
   const safe = (text: string) => allowText(text) && !secretNameHit(text);
-  const safeTarget = (target: UiTarget) => [target.page, target.name, ...target.section, target.marker ?? ""].every(safe);
+  const safeTarget = (target: UiTarget) =>
+    [target.page, target.name, ...target.section, target.marker ?? "", target.guideLabel ?? "", target.guideSection ?? ""].every(safe);
   const targets = observation.targets.filter(safeTarget);
   const actions = observation.actions.filter(action => safeTarget(action.target) && (!action.href || safe(action.href)));
   const id = createHash("sha256").update(JSON.stringify([page, targets, expanded, actions])).digest("hex").slice(0, 24);

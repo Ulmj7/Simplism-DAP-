@@ -12,6 +12,8 @@ import type { createUiGuideOperations } from "../studio/ui-guide-operations.js";
 import type { Operator } from "./identity.js";
 import { documentInput, inputDigest, tenantInput, updateRequest, uuid } from "./store.js";
 import type { PlatformStore } from "./store.js";
+import type { TenantPool } from "../authoring/tenant-tx.js";
+import { registerWidgetPublications } from "./widget-publications.js";
 
 export interface WidgetAssets { readonly src: string; readonly apiOrigin: string; readonly integrity: string }
 
@@ -24,6 +26,7 @@ export function registerPlatformRoutes(server: FastifyInstance, deps: {
   monitoring?: Monitoring;
   uiMaps?: ReturnType<typeof createUiMapStore>;
   uiGuideOperations?: ReturnType<typeof createUiGuideOperations>;
+  pool?: TenantPool;
 }) {
   const { store, host, assets } = deps;
   void server.register(async app => {
@@ -36,6 +39,7 @@ export function registerPlatformRoutes(server: FastifyInstance, deps: {
       }
       operators.set(req, operator);
     });
+    if (deps.pool) registerWidgetPublications(app, deps.pool, store);
     if (deps.uiMaps && deps.uiGuideOperations) {
       await app.register(websocket, { options: { maxPayload: 12 * 1024 } });
       const monitoring = deps.monitoring ?? createMonitoring();

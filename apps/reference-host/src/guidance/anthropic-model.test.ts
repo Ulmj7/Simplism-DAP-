@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createGuidanceService, fitRequestToBudget } from "@dap/ai";
 import type { GuidanceModelRequest } from "@dap/ai";
-import { createAnthropicGuidanceModel, GuidanceProviderError } from "./anthropic-model.js";
+import { createAnthropicModels } from "./anthropic-model.js";
+import { GuidanceProviderError } from "./provider.js";
 const key = "unit-test-" + "x".repeat(24);
 const request: GuidanceModelRequest = { input: { query: "question", semanticContext: { route: "profile", elements: [] }, walkthroughSummaries: [], sources: [] }, maxOutputChars: 1200 };
 const response = (text: string) => Response.json({ content: [{ type: "text", text }] });
+const createAnthropicGuidanceModel = (options: Parameters<typeof createAnthropicModels>[0]) => createAnthropicModels(options).model;
 const make = (fetchImpl: typeof fetch) => createAnthropicGuidanceModel({ apiKey: key, fetchImpl });
 describe("Anthropic offline adapter", () => {
   it.each([undefined, "", "a b", "a\n", "x".repeat(4097)])("refuses unusable key", apiKey => expect(() => createAnthropicGuidanceModel({ apiKey })).toThrow(/ANTHROPIC_API_KEY/));

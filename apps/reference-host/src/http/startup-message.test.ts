@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "../config.js";
 import { DevAuthError } from "../dev-auth/index.js";
-import { GuidanceConfigError } from "../guidance/anthropic-model.js";
+import { GuidanceConfigError } from "../guidance/provider.js";
 import { STARTUP_MESSAGES, startupFailureMessage } from "./startup-message.js";
 
 const SECRET = "postgres://admin:SECRET@db.internal:5432/dap";

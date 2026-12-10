@@ -1,6 +1,6 @@
 import { composeReferenceHost } from "../compose.js";
 import { createGuidanceHost } from "./compose-guidance.js";
-import { GuidanceConfigError } from "./anthropic-model.js";
+import { GuidanceConfigError } from "./provider.js";
 import { renderDemo } from "./demo-render.js";
 const query = process.argv.slice(2).join(" ").trim();
 if (!query) { console.error('Usage: npm run guidance:demo -- "your question"'); process.exitCode = 2; }
@@ -15,6 +15,6 @@ else {
     const session = await host.openSession(env.DAP_DEMO_SESSION_TOKEN);
     if (!session) throw new GuidanceConfigError("DAP_DEMO_SESSION_TOKEN session was refused");
     console.log(renderDemo(await guidance.askAndStart(session, { query, semanticContext: { route: "profile", elements: [] } })));
-  } catch (error) { console.error(error instanceof GuidanceConfigError ? error.message : "Guidance startup failed: check DAP_DATABASE_URL, dev session configuration, DAP_GUIDANCE_MODEL and ANTHROPIC_API_KEY."); process.exitCode = 1; }
+  } catch (error) { console.error(error instanceof GuidanceConfigError ? error.message : "Guidance startup failed: check DAP_DATABASE_URL, dev session configuration and DAP_GUIDANCE_MODEL."); process.exitCode = 1; }
   finally { if (host) await host.close().catch(() => {}); }
 }

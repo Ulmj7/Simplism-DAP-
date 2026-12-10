@@ -20,6 +20,7 @@ const labels = {
 const unavailable = "Үйлдэл амжилтгүй боллоо. Дахин оролдоно уу.";
 let navigation = 0;
 let disposeMonitor;
+let monitorCleanup = Promise.resolve();
 let monitorOrganizations;
 let monitorTenantRequest;
 
@@ -56,7 +57,7 @@ async function api(path = "", { method = "GET", body, key, signal } = {}) {
   if (body) headers["Content-Type"] = "application/json";
   if (key) headers["Idempotency-Key"] = key;
   const response = await fetch(apiRoot + path, { method, headers, body: body && JSON.stringify(body), signal });
-  const result = await response.json();
+  const result = response.status === 204 ? {} : await response.json();
   if (!response.ok) throw new Error(labels[result.error] ?? unavailable);
   return result;
 }
@@ -112,6 +113,90 @@ function installationCode(tenant, assets) {
   ].join("\n");
 }
 
+function publicationPanel(tenant) {
+  const panel = node("section", undefined, "panel");
+  panel.append(node("h2", "Дэлгэцийн заавар нийтлэх"));
+  const form = node("form");
+  const origin = node("select");
+  const guide = node("select");
+  const audience = node("input");
+  const success = node("input");
+  const feedback = node("p");
+  feedback.setAttribute("role", "status");
+  const bindings = node("ul");
+  const submit = node("button", "Нийтлэх", "primary");
+  for (const address of tenant.allowedOrigins) origin.append(new Option(address, address));
+  audience.value = "public";
+  audience.required = true;
+  audience.pattern = "[a-z][a-z0-9\\-]{0,40}";
+  success.placeholder = "treatment.priceSaved";
+  for (const [text, control] of [
+    ["Веб хаяг", origin], ["Studio-д нийтэлсэн заавар", guide], ["Хэрэглэгчийн дүр", audience],
+    ["Хадгалалт батлах дохио (заавал биш)", success],
+  ]) {
+    const label = node("label", text);
+    label.append(control);
+    form.append(label);
+  }
+  const path = `/${tenant.tenantId}/ui-guide-publications`;
+  let version = 0;
+  async function load() {
+    const run = ++version;
+    const address = origin.value;
+    submit.disabled = true;
+    guide.replaceChildren();
+    bindings.replaceChildren();
+    try {
+      const result = await api(`${path}?origin=${encodeURIComponent(address)}`);
+      if (run !== version) return;
+      for (const item of result.guides) guide.append(new Option(item.title || item.id, item.id));
+      if (!result.guides.length) feedback.textContent = "Энэ програмд Studio-д нийтэлсэн заавар алга.";
+      for (const binding of result.bindings) {
+        const name = result.guides.find(item => item.id === binding.guideId)?.title || binding.guideId;
+        const row = node("li", `${name} · ${binding.audience}${binding.active ? "" : " · Идэвхгүй"} `);
+        if (binding.active) {
+          const disable = node("button", "Идэвхгүй болгох");
+          disable.type = "button";
+          disable.addEventListener("click", async () => {
+            disable.disabled = true;
+            try {
+              await api(path, { method: "DELETE", body: { origin: address, guideId: binding.guideId, audience: binding.audience } });
+              if (origin.value === address) await load();
+            } catch (error) {
+              feedback.textContent = error instanceof Error ? error.message : unavailable;
+              disable.disabled = false;
+            }
+          });
+          row.append(disable);
+        }
+        bindings.append(row);
+      }
+      submit.disabled = !guide.options.length;
+    } catch (error) {
+      if (run === version) feedback.textContent = error instanceof Error ? error.message : unavailable;
+    }
+  }
+  origin.addEventListener("change", () => { feedback.textContent = ""; void load(); });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      await api(path, { method: "POST", body: {
+        origin: origin.value, guideId: guide.value, audience: audience.value.trim(), successSignal: success.value.trim() || null,
+      } });
+      feedback.textContent = "Заавар нийтлэгдлээ.";
+      await load();
+    } catch (error) {
+      feedback.textContent = error instanceof Error ? error.message : unavailable;
+      submit.disabled = false;
+    }
+  });
+  form.append(submit);
+  panel.append(form, feedback, bindings);
+  void load();
+  return panel;
+}
+
 function detailsView(tenant, assets) {
   const details = node("section", undefined, "panel");
   details.append(node("h2", "Бүртгэлийн мэдээлэл"));
@@ -148,7 +233,7 @@ function detailsView(tenant, assets) {
     }
   });
   const actions = node("div", undefined, "actions");
-  actions.append(status(tenant), toggle, link("UI зураглал", detailPath(tenant) + "/monitor?tab=map"), link("Хяналт", detailPath(tenant) + "/monitor"));
+  actions.append(status(tenant), toggle, link("Хяналт", detailPath(tenant) + "/monitor"));
   details.append(fields, actions, error);
 
   const install = node("section", undefined, "panel");
@@ -186,7 +271,106 @@ function detailsView(tenant, assets) {
     link("← Байгууллагын жагсаалт", "#/", "back"),
     title(tenant.name, link("Мэдээлэл засах", detailPath(tenant) + "/edit", "button primary")),
     panels,
+    publicationPanel(tenant),
   ];
+}
+
+function roleSettings(tenant) {
+  const panel = node("details", undefined, "panel form-panel role-settings");
+  const form = node("form", undefined, "organization-form");
+  const site = node("select");
+  for (const origin of tenant.allowedOrigins) {
+    const option = node("option", origin);
+    option.value = origin;
+    site.append(option);
+  }
+  const siteLabel = node("label", "SaaS сайт");
+  siteLabel.append(site);
+  siteLabel.hidden = tenant.allowedOrigins.length < 2;
+  const endpoint = node("input");
+  endpoint.placeholder = "/api/dap/role";
+  const endpointLabel = node("label", "Эрх баталгаажуулах API зам");
+  endpointLabel.append(endpoint);
+  const key = node("textarea");
+  key.rows = 3;
+  key.placeholder = "-----BEGIN PUBLIC KEY-----";
+  const keyLabel = node("label", "Ed25519 нийтийн түлхүүр");
+  keyLabel.append(key);
+  const save = node("button", "Хадгалах", "primary");
+  save.type = "submit";
+  const remove = node("button", "Тохиргоо салгах");
+  remove.type = "button";
+  const actions = node("div", undefined, "actions");
+  actions.append(save, remove);
+  const feedback = node("p");
+  feedback.setAttribute("role", "status");
+  form.append(siteLabel, endpointLabel, keyLabel, actions, feedback);
+  panel.append(node("summary", "Зураглалын эрхийн тохиргоо"), form);
+
+  const path = `/${tenant.tenantId}/ui-map`;
+  let reading;
+  let loaded = false;
+  let pending = false;
+  let configured = false;
+
+  function update() {
+    save.disabled = !loaded || pending || !key.value.trim();
+    remove.disabled = !loaded || pending || !configured;
+    site.disabled = pending;
+  }
+
+  async function load() {
+    reading?.abort();
+    reading = new AbortController();
+    const { signal } = reading;
+    loaded = configured = false;
+    endpoint.value = key.value = "";
+    feedback.textContent = "Тохиргоо ачаалж байна…";
+    update();
+    try {
+      const query = new URLSearchParams({ origin: site.value, audience: "public" });
+      const result = await api(`${path}?${query}`, { signal });
+      if (signal.aborted) return;
+      loaded = true;
+      configured = Boolean(result.roleEndpoint);
+      endpoint.value = result.roleEndpoint || "";
+      feedback.textContent = configured ? "Эрхийн тохиргоо идэвхтэй." : "Энэ сайтад эрхийн тохиргоо алга.";
+    } catch (cause) {
+      if (!signal.aborted) feedback.textContent = cause.message || unavailable;
+    } finally {
+      if (!signal.aborted) update();
+    }
+  }
+
+  async function saveKey(publicKey) {
+    pending = true;
+    update();
+    try {
+      const result = await api(path, { method: "POST", body: {
+        origin: site.value, action: "key", endpoint: endpoint.value.trim() || "/api/dap/role", publicKey,
+      } });
+      configured = result.keyConfigured;
+      if (!configured) endpoint.value = "";
+      key.value = "";
+      feedback.textContent = configured ? "Эрхийн тохиргоог хадгаллаа." : "Эрхийн тохиргоог салгалаа.";
+    } catch (cause) {
+      feedback.textContent = cause.message || unavailable;
+    } finally {
+      pending = false;
+      update();
+    }
+  }
+
+  panel.addEventListener("toggle", () => { if (panel.open && !loaded && !pending) void load(); });
+  site.addEventListener("change", () => { void load(); });
+  key.addEventListener("input", update);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!save.disabled) void saveKey(key.value.trim());
+  });
+  remove.addEventListener("click", () => { void saveKey(null); });
+  update();
+  return panel;
 }
 
 function formView(tenant) {
@@ -242,22 +426,24 @@ function formView(tenant) {
   });
   const panel = node("section", undefined, "panel form-panel");
   panel.append(fragment);
-  return [title(tenant ? "Байгууллагын мэдээлэл засах" : "Шинэ байгууллага"), panel];
+  const page = [title(tenant ? "Байгууллагын мэдээлэл засах" : "Шинэ байгууллага"), panel];
+  if (tenant?.allowedOrigins.length) page.push(roleSettings(tenant));
+  return page;
 }
 
 function showMonitor(tenant, options) {
   const { root: directory } = monitorOrganizations;
   const scroll = directory.scrollTop;
   const focused = directory.contains(document.activeElement);
-  disposeMonitor?.();
-  const monitor = mountMonitor(tenant, { organizations: monitorOrganizations, ...options });
+  monitorCleanup = disposeMonitor?.() ?? monitorCleanup;
+  const monitor = mountMonitor(tenant, { organizations: monitorOrganizations, monitorCleanup, ...options });
   disposeMonitor = monitor.dispose;
   app.replaceChildren(monitor.root);
   directory.scrollTop = scroll;
   if (focused) directory.querySelector('[aria-current="page"]')?.focus({ preventScroll: true });
 }
 
-async function renderMonitor(tenantId, search, request) {
+async function renderMonitor(tenantId, request) {
   monitorTenantRequest?.abort();
   monitorTenantRequest = undefined;
   const firstVisit = !monitorOrganizations;
@@ -275,7 +461,6 @@ async function renderMonitor(tenantId, search, request) {
     if (navigation !== request || pending.signal.aborted) return;
     showMonitor(tenant, {
       tenantId,
-      openMap: new URLSearchParams(search).get("tab") === "map",
       mapRequest: (query, options) => api(`/${tenantId}/ui-map${query}`, options),
     });
     if (firstVisit) monitorOrganizations.root.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
@@ -287,11 +472,10 @@ async function renderMonitor(tenantId, search, request) {
 
 async function render() {
   const request = ++navigation;
-  let [path, search] = location.hash.slice(1).split("?");
+  let [path] = location.hash.slice(1).split("?");
   if (/^\/organizations\/[a-f0-9-]{36}\/ui-map$/u.test(path)) {
     path = path.replace(/\/ui-map$/u, "/monitor");
-    search = "tab=map";
-    history.replaceState(history.state, "", `#${path}?${search}`);
+    history.replaceState(history.state, "", `#${path}`);
   }
   const match = /^\/organizations\/([a-f0-9-]{36})(\/(?:edit|monitor))?$/u.exec(path);
   const monitoring = path === "/monitor" || match?.[2] === "/monitor";
@@ -303,13 +487,13 @@ async function render() {
   app.setAttribute("aria-busy", "true");
   try {
     if (monitoring) {
-      await renderMonitor(match?.[1], search, request);
+      await renderMonitor(match?.[1], request);
       return;
     }
 
     monitorTenantRequest?.abort();
     monitorTenantRequest = undefined;
-    disposeMonitor?.();
+    monitorCleanup = disposeMonitor?.() ?? monitorCleanup;
     disposeMonitor = undefined;
     monitorOrganizations?.dispose();
     monitorOrganizations = undefined;

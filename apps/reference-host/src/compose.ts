@@ -128,10 +128,6 @@ const confirmationStorePlaceholder: SecurityStateStore["confirmations"] = Object
 });
 const confirmationChannelPlaceholder: ConfirmationChannel = Object.freeze({ deliver: confirmationUnavailable });
 
-/**
- * Validates `env` (throws on anything missing or malformed, before any connection is made) and assembles the host. Without `options` (or with no
- * extensions) the host is exactly the Feature 001 host: the three demo capabilities and nothing else.
- */
 export async function composeReferenceHost(env: Environment, options?: ComposeOptions): Promise<ComposedHost> {
   const extra = collectExtensions(options?.extensions);
   const config = loadConfig(env, extra.definitions.map((definition) => definition.id as string), options?.identity !== undefined);

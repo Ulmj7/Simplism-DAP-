@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GuidanceResult } from "@dap/ai";
 import { createGuidanceHost } from "../guidance/compose-guidance.js";
-import type { GuidanceFetch } from "../guidance/anthropic-model.js";
+import type { GuidanceFetch } from "../guidance/provider.js";
 import { demoCatalogView } from "../guidance/walkthrough-summaries.js";
 import type { StartOutcome } from "./approved-start.js";
 import { PROPOSAL_TTL_MS, createProposalStore } from "./proposal-store.js";
@@ -44,6 +44,29 @@ function expectNoLeak(raw: string) {
 }
 
 describe("POST /api/guidance", () => {
+  it("runs the selected OpenAI provider through the dev endpoint without starting a walkthrough", async () => {
+    const fetchImpl = vi.fn<GuidanceFetch>(async () => Response.json({
+      status: "completed",
+      output: [{ type: "message", role: "assistant", status: "completed", content: [
+        { type: "output_text", text: JSON.stringify({ decision: { kind: "start_walkthrough", walkthroughId: "profileUpdate" } }) },
+      ] }],
+    }));
+    const t = setup({ env: { DAP_GUIDANCE_MODEL: "openai", OPENAI_API_KEY: "mock-guidance-key" }, fetchImpl });
+    try {
+      const res = await t.post("/api/guidance", askBody(PROFILE));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ kind: "walkthrough" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fetchImpl.mock.calls[0]![1]!.body as string)).toMatchObject({
+        model: "gpt-6-luna", text: { format: { name: "guidance" } },
+      });
+      expect(t.starterCalls).toEqual([]);
+      expect(t.start).not.toHaveBeenCalled();
+    } finally {
+      await t.app.close();
+    }
+  });
+
   it("answer: a grounded answer with source ids and titles only", async () => {
     const t = setup();
     const res = await t.post("/api/guidance", askBody("What is two-factor authentication?"));

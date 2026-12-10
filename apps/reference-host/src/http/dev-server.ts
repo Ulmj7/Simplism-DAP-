@@ -7,8 +7,8 @@
  * real authentication in front of this transport.
  *
  * Environment: everything `composeReferenceHost` needs (DAP_DATABASE_URL, DAP_ENABLED_ACTIONS including `startWalkthrough`, NODE_ENV, DAP_ALLOW_DEV_AUTH,
- * DEV_SESSIONS), DAP_DEMO_SESSION_TOKEN, optional DAP_HTTP_PORT (default 8787), DAP_GUIDANCE_MODEL (`fake` by default; `anthropic` needs
- * ANTHROPIC_API_KEY, which stays in this process). No value is ever printed.
+ * DEV_SESSIONS), DAP_DEMO_SESSION_TOKEN, optional DAP_HTTP_PORT (default 8787), DAP_GUIDANCE_MODEL (`fake` by default),
+ * optional DAP_GUIDANCE_MODEL_ID, and the key for the selected provider (OPENAI_API_KEY or ANTHROPIC_API_KEY).
  *
  * Feature 004 (authoring): this server also registers the authoring routes (`registerAuthoringRoutes`, on the SAME transport instance) and the two authoring
  * capabilities. Studio V1A adds the Application Manager routes (`registerApplicationRoutes`) and two more capabilities; every draft belongs to an enrolled application.
@@ -36,7 +36,7 @@ import { registerStudioBrowser } from "../studio/browser.js";
 import { composeReferenceHost } from "../compose.js";
 import { parseDevSessions } from "../dev-auth/index.js";
 import { createGuidanceHost } from "../guidance/compose-guidance.js";
-import { GuidanceConfigError } from "../guidance/anthropic-model.js";
+import { GuidanceConfigError } from "../guidance/provider.js";
 import { demoCatalogView } from "../guidance/walkthrough-summaries.js";
 import { createApprovalRecorder, createGatewayStart } from "./approved-start.js";
 import { createProposalStore } from "./proposal-store.js";
