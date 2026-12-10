@@ -25,6 +25,8 @@ export interface UiTarget {
   readonly marker: string | null;
   readonly guideLabel?: string | undefined;
   readonly guideSection?: string | undefined;
+  readonly inDialog?: boolean | undefined;
+  readonly inspectOnly?: true | undefined;
 }
 
 export interface UiSnapshot {
@@ -114,7 +116,7 @@ export interface BrowserObservation {
   track(action: string, target?: string, source?: BrowserEvent["source"]): (ok: boolean) => void;
   highlight(bounds: BrowserBounds, view: Omit<DomView, "revision">, revision: number): void;
   summary(after: number): { highlight?: { bounds: BrowserBounds; view: DomView } | undefined; url?: string | undefined; revision: number; events: BrowserEvent[]; lastEvent: number };
-  dom(cursor?: string): Promise<DomPage>;
+  dom(cursor?: string, blockCredentialPage?: boolean): Promise<DomPage>;
   viewport(): Promise<{ image: Buffer; view: string }>;
   storage(): Promise<{ cookies: string[]; localStorage: string[]; sessionStorage: string[] }>;
 }

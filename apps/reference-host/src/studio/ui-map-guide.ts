@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import type { UiTarget } from "@dap/browser-runtime";
 import type { DiscoveredUiMap } from "./discover-ui-map.js";
 
-type StepKind = "menu" | "tab" | "link" | "target";
+type StepKind = "menu" | "tab" | "link" | "dialog" | "reveal" | "target";
 export interface MapGuideStep {
   kind: StepKind;
   page: string;
   target: string;
   after?: string;
   href?: string;
+  witnesses?: string[];
 }
 export type MapGuideResult = { kind: "route"; steps: MapGuideStep[] } | { kind: "unmapped" | "clarify" };
 
@@ -79,11 +80,12 @@ export function planMapGuide(map: DiscoveredUiMap, query: string, page: string, 
 }
 
 
-function guideGraph(map: DiscoveredUiMap, page: string, controls: readonly string[], maxTransitions: number) {
+function guideGraph(map: DiscoveredUiMap, page: string, controls: readonly string[], maxTransitions: number, allowStateTransitions = false) {
   const live = new Set(controls);
   const states = new Map(map.states.map(state => {
     const targets = new Map<string, UiTarget[]>();
     for (const target of state.targets) {
+      if (target.inspectOnly) continue;
       const id = uiTargetDigest(target);
       const same = targets.get(id) ?? [];
       same.push(target);
@@ -106,13 +108,17 @@ function guideGraph(map: DiscoveredUiMap, page: string, controls: readonly strin
   const edges = new Map<string, Array<{ to: string; step: MapGuideStep }>>();
   for (const edge of map.transitions) {
     if (edge.status !== "observed" || !edge.to) continue;
+    if (edge.action.kind === "fill" || edge.action.kind === "select") continue;
     const from = states.get(edge.from);
     const to = states.get(edge.to);
     const target = uiTargetDigest(edge.action.target);
     if (!from || !to || from.targets.get(target)?.length !== 1) continue;
+    if ((edge.action.kind === "dialog" || edge.action.kind === "reveal") &&
+        (!allowStateTransitions || !edge.witnesses?.length || to.page !== from.page)) continue;
     if (edge.action.kind === "link" && (!edge.action.href || to.page === from.page)) continue;
     const step = { kind: edge.action.kind, page: from.page, target, after: to.page,
-      ...(edge.action.href ? { href: hash(edge.action.href) } : {}) };
+      ...(edge.action.href ? { href: hash(edge.action.href) } : {}),
+      ...(edge.witnesses ? { witnesses: edge.witnesses } : {}) };
     const outgoing = edges.get(edge.from) ?? [];
     outgoing.push({ to: edge.to, step });
     edges.set(edge.from, outgoing);
@@ -140,8 +146,8 @@ function guideGraph(map: DiscoveredUiMap, page: string, controls: readonly strin
 }
 
 /** Only expose targets reachable by the same verified path from every plausible starting state. */
-export function reachableMapTargets(map: DiscoveredUiMap, page: string, controls: readonly string[]) {
-  const { starts, reachable } = guideGraph(map, page, controls, 16);
+export function reachableMapTargets(map: DiscoveredUiMap, page: string, controls: readonly string[], allowStateTransitions = false) {
+  const { starts, reachable } = guideGraph(map, page, controls, 16, allowStateTransitions);
   const paths = starts.map(start => {
     const candidates = new Map<string, { target: UiTarget; steps: MapGuideStep[] }>();
     const ambiguous = new Set<string>();

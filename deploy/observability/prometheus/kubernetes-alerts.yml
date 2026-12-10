@@ -1,0 +1,11 @@
+groups:
+  - name: dap-kubernetes-availability
+    rules:
+      - alert: DAPHealthyReplicasBelowThree
+        expr: (sum(up{job="dap-kubernetes"}) or vector(0)) < 3
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fewer than three DAP replicas are responding to Prometheus"
+          description: "Check the dap-app rollout and metrics listeners. Healthy scrape targets: {{ $value }}."

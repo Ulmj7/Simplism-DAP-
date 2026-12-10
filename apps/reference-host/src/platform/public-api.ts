@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { chunkDocument, createGuidanceService, createRetriever, parseKnowledgeDoc } from "@dap/ai";
+import { createGuidanceService, createRetriever } from "@dap/ai";
 import { scrubText } from "@dap/security";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -19,10 +19,14 @@ import { hostTimers } from "../guidance/provider.js";
 import { uuid } from "./store.js";
 import type { PlatformStore, WidgetInstallation } from "./store.js";
 import { widgetPublications } from "./widget-publications.js";
-import { compileWidgetWorkflow, mappedCandidate, safeUiLabel, semanticDecision, semanticInput, semanticPrompt, workflowResumeInput } from "./semantic-ui-guide.js";
+import {
+  compileWidgetWorkflow, exactNavigationTarget, looksLikeSubmit, mappedCandidate, maxGuideSteps, safeTargetLabel, safeUiLabel,
+  semanticDecision, semanticInput, semanticPrompt, uiTaskIntent, widgetAnswer, widgetKnowledge, widgetKnowledgeChunks, workflowResumeInput,
+} from "./semantic-ui-guide.js";
 
 const payload = z.strictObject({ installationId: uuid, sid: uuid, epoch: z.number().int().nonnegative(), expiration: z.number().int() });
-const querySchema = z.strictObject({ query: z.string().trim().min(1).max(500) });
+const querySchema = z.strictObject({ query: semanticInput.shape.query });
+const askSchema = querySchema.extend({ previousQuestion: semanticInput.shape.previousQuestion, conversation: semanticInput.shape.conversation });
 const startSchema = z.strictObject({ proposalId: uuid });
 const digest = z.string().length(64).regex(/^[a-f0-9]+$/u);
 const uiRouteInput = querySchema.extend({
@@ -69,6 +73,14 @@ export function registerWidget(app: FastifyInstance, deps: {
   const publications = widgetPublications(pool);
   if (deps.sessionKey.length < 32) throw new Error("Widget signing key is missing or too short");
   const { model, uiModel, semanticUiModel } = deps.guidance;
+  async function interpret(input: object) {
+    try {
+      const result = await semanticUiModel?.generate({ system: semanticPrompt, user: JSON.stringify(input) });
+      return semanticDecision.safeParse(result).data;
+    } catch {
+      return undefined;
+    }
+  }
   const prefix = "/api/widget/v1/:installationId";
   const signature = (part: string) => createHmac("sha256", deps.sessionKey).update(part).digest();
   function feedbackTicket(installation: WidgetInstallation, runId: string) {
@@ -179,13 +191,17 @@ export function registerWidget(app: FastifyInstance, deps: {
     return reply.header("access-control-allow-methods", "GET, POST, OPTIONS")
       .header("access-control-allow-headers", "authorization, content-type").code(204).send();
   });
-  app.get(prefix + "/bootstrap", async (req, reply) => {
-    const installation = await access(req, reply);
-    if (!installation) return;
-    if (!await limit(installation, "bootstrap", 300, 60)) return reply.code(429).send({ error: "rate_limited" });
-    await platform.connect(installation);
-    const role = await guideOperations.roleConfig(installation, installation.origin);
-    return { name: installation.agentName, session: tokenFor(installation), ...(role ? { roleEndpoint: role.endpoint } : {}) };
+  app.route({
+    method: ["GET", "POST"],
+    url: prefix + "/bootstrap",
+    handler: async (req, reply) => {
+      const installation = await access(req, reply);
+      if (!installation) return;
+      if (!await limit(installation, "bootstrap", 300, 60)) return reply.code(429).send({ error: "rate_limited" });
+      await platform.connect(installation);
+      const role = await guideOperations.roleConfig(installation, installation.origin);
+      return { name: installation.agentName, session: tokenFor(installation), ...(role ? { roleEndpoint: role.endpoint } : {}) };
+    },
   });
   const summary = ({ definition }: Awaited<ReturnType<typeof guides>>[number]) =>
     ({ id: definition.id, title: definition.title, description: definition.description });
@@ -208,22 +224,29 @@ export function registerWidget(app: FastifyInstance, deps: {
     return reply.code(204).send();
   }));
   app.post(prefix + "/ask", protectedRoute(async (req, reply, installation, sid) => {
-    const query = querySchema.safeParse(req.body);
+    const query = askSchema.safeParse(req.body);
     if (!query.success) return reply.code(422).send({ error: "invalid_question" });
-    if (!model) return reply.code(503).send({ error: "guidance_unavailable" });
-    const [docs, catalog] = await Promise.all([platform.documents(installation), guides(installation)]);
-    const chunks = docs.flatMap(doc => {
-      const parsed = parseKnowledgeDoc({ id: `doc-${doc.id}`, title: doc.title, content: doc.content, tags: [], visibility: "public" });
-      return parsed.ok ? chunkDocument(parsed.doc) : [];
-    });
-    if (!chunks.length && !catalog.length) return { kind: "pending" };
+    if (!model && !semanticUiModel) return reply.code(503).send({ error: "guidance_unavailable" });
     if (!await limit(installation, "questions", 30, 60) || !await limit(installation, "daily", 2000, 86400)) {
       return reply.code(429).send({ error: "rate_limited" });
     }
-    const service = createGuidanceService({
+    const question = scrubText(query.data.query);
+    const previousQuestion = query.data.previousQuestion && scrubText(query.data.previousQuestion);
+    const legacy = !query.data.conversation || !semanticUiModel;
+    const [docs, catalog] = await Promise.all([platform.documents(installation), legacy && model ? guides(installation) : []]);
+    const chunks = widgetKnowledgeChunks(docs);
+    const service = legacy && model && (chunks.length || catalog.length) ? createGuidanceService({
       model, timers: hostTimers, sanitizeQuery: value => typeof value === "string" ? scrubText(value) : null, catalog: { list: () => catalog.map(summary) }, retriever: createRetriever(chunks),
-    });
-    const result = await service.askGuidance({ query: query.data.query, semanticContext: { route: "unknown", elements: [] } });
+    }) : undefined;
+    const result = await service?.askGuidance({ query: question, semanticContext: { route: "unknown", elements: [] } });
+    if (!result || (result.kind === "unsupported" && ["ungrounded", "unsupported_request"].includes(result.reason))) {
+      const knowledge = widgetKnowledge(chunks, previousQuestion ? question + " " + previousQuestion : question);
+      const decision = await interpret({ question, previousQuestion, conversation: true, knowledge: knowledge.map(({ id, title, text }) => ({ id, title, text })) });
+      if ((await platform.resolve(installation.installationId, installation.origin))?.sessionEpoch !== installation.sessionEpoch) return reply.code(404).send({ error: "unavailable" });
+      if (decision?.kind === "answer") return widgetAnswer(decision, knowledge) ?? { kind: "unsupported", reason: "ungrounded" };
+      if (decision?.kind === "clarify" && decision.message) return { kind: "clarify", message: scrubText(decision.message) };
+      return result ?? (semanticUiModel && !decision ? reply.code(503).send({ error: "guidance_unavailable" }) : { kind: "unsupported" });
+    }
     if ((await platform.resolve(installation.installationId, installation.origin))?.sessionEpoch !== installation.sessionEpoch) return reply.code(404).send({ error: "unavailable" });
     if (result.kind !== "walkthrough") return result;
     const guide = catalog.find(item => item.definition.id === result.walkthroughId);
@@ -267,73 +290,139 @@ export function registerWidget(app: FastifyInstance, deps: {
   app.post(prefix + "/ui-guide", protectedRoute(async (req, reply, installation) => {
     const parsed = semanticInput.safeParse(req.body);
     if (!parsed.success) return reply.code(422).send({ error: "invalid_question" });
-    if (!semanticUiModel) return reply.code(503).send({ error: "guidance_unavailable" });
     if (!await limit(installation, "questions", 30, 60) || !await limit(installation, "daily", 2000, 86400)) {
       return reply.code(429).send({ error: "rate_limited" });
     }
-    const { query, page, title, controls, roleToken } = parsed.data;
+    const { query, page, title, controls, roleToken, presentation, choice, context, conversation, previousQuestion, progressive } = parsed.data;
+    const guidedReplies = progressive && parsed.data.guidedReplies;
+    const completed = progressive ? (parsed.data.completed ?? []).map(item => ({
+      ...item, label: safeTargetLabel(item.label, item.wait === "click" ? "button" : "textbox"),
+    })) : [];
     const audience = await audienceFor(installation, roleToken);
-    const [saved, publicMap, available, application] = await Promise.all([
+    const [saved, publicMap, available, application, docs] = await Promise.all([
       uiMaps.get(installation, installation.origin, audience),
       audience === "public" ? undefined : uiMaps.get(installation, installation.origin, "public"),
       workflows(installation, audience),
       deps.applications.get(installation.tenantId, installation.applicationId),
+      conversation && !choice && semanticUiModel ? platform.documents(installation) : [],
     ]);
     if (!application?.enabled) return { kind: "unsupported" };
     const resolved = await deps.resolver.resolve(installation.tenantId, application);
-    const labels = new Map(resolved?.registry.elements.filter(element => element.privacy === "public")
-      .map(element => [element.id, element.label]));
-    const live = controls.filter((control, _, all) => all.filter(item => item.id === control.id).length === 1);
-    const current = live.map(control => ({
-      id: control.id, label: safeUiLabel(control.label || (control.marker ? labels.get(control.marker) ?? "" : "")),
-      section: safeUiLabel(control.section), role: control.role, current: true,
+    const registry = resolved?.registry.elements ?? [];
+    const labels = new Map(registry.filter(element => element.privacy === "public").map(element => [element.id, element.label]));
+    const privateMarkers = new Set(registry.filter(element => element.privacy !== "public").map(element => element.id));
+    const live = controls.filter((control, _, all) => (!control.marker || !privateMarkers.has(control.marker)) &&
+      all.filter(item => item.id === control.id).length === 1);
+    const current = live.map(({ id, label, marker, section, role, inDialog, invalid, required }) => ({
+      id, label: safeTargetLabel(label || (marker ? labels.get(marker) ?? "" : ""), role),
+      section: safeUiLabel(section), role, current: true, inDialog, invalid, required,
     })).filter(item => item.label);
     const targets = new Map<string, { candidate: ReturnType<typeof mappedCandidate>; steps: MapGuideStep[]; version?: number; audience: string }>(current.map(item => [item.id, {
       candidate: item, steps: [{ kind: "target" as const, page, target: item.id }],
       audience,
     }]));
+    const entries = new Map<string, MapGuideStep[]>();
     for (const [map, scope] of [[saved, audience], [publicMap, "public"]] as const) {
       if (!map) continue;
-      for (const [id, { target, steps }] of reachableMapTargets(map.map, page, live.map(item => item.id))) {
+      for (const [id, { target, steps }] of reachableMapTargets(map.map, page, live.map(item => item.id), parsed.data.stateTransitions)) {
+        if (target.marker && privateMarkers.has(target.marker)) continue;
+        if (target.marker && steps.length > 1 && !entries.has(target.marker)) entries.set(target.marker, steps);
         if (targets.has(id) || targets.size >= 96) continue;
-        const candidate = mappedCandidate(id, target, labels);
+        const candidate = mappedCandidate(id, target, labels, conversation === true);
         if (candidate.label) targets.set(id, { candidate, steps, version: map.revision, audience: scope });
       }
     }
-    if (!targets.size && !available.length) return { kind: "unsupported" };
-    const outcome = await semanticUiModel.generate({ system: semanticPrompt, user: JSON.stringify({
-      question: scrubText(query), screen: safeUiLabel(title),
-      targets: [...targets.values()].map(item => item.candidate),
-      workflows: available.map(({ id, title, description }) => ({ id, title: safeUiLabel(title), description: scrubText(description) })),
-    }) }).catch(() => null);
-    if (outcome === null) return reply.code(503).send({ error: "guidance_unavailable" });
+    const choices = new Map([
+      ...available.map(({ id, title, description }) => [id, { id, title: safeUiLabel(title), description: scrubText(description) }] as const),
+      ...[...targets].map(([id, { candidate }]) => [id, { id, title: [candidate.section, candidate.label].filter(Boolean).join(" · "), description: "" }] as const),
+    ]);
+    const allowed = (id: string) => choices.has(id) && (!context || context.ids.includes(id));
+    if (!choices.size && !conversation) return { kind: "unsupported", reason: "no_guidance" };
+    const question = scrubText(query);
+    const precedingQuestion = context && scrubText(context.question);
+    const previous = previousQuestion && scrubText(previousQuestion);
+    const intent = guidedReplies ? uiTaskIntent(precedingQuestion ?? question) : undefined;
+    const knowledge = widgetKnowledge(widgetKnowledgeChunks(docs), [question, precedingQuestion ?? previous].filter(Boolean).join(" "));
+    const candidates = [...targets.values()].filter(item => allowed(item.candidate.id));
+    const modelInput = {
+      question, screen: safeUiLabel(title), presentation, conversation, previousQuestion: previous, precedingQuestion,
+      ...(progressive ? { progressive, completed } : {}),
+      ...(guidedReplies ? { guidedReplies, intent } : {}),
+      targets: candidates.map(({ candidate, steps }) => ({ ...candidate, ...(candidate.current ? {} : { via: steps.map(step => step.kind) }) })),
+      workflows: available.filter(item => allowed(item.id)).map(({ id }) => choices.get(id)),
+      knowledge: knowledge.map(({ id, title, text }) => ({ id, title, text })),
+    };
+    let decision: z.infer<typeof semanticDecision> | undefined = choice
+      ? allowed(choice) ? { kind: targets.has(choice) ? "target" : "workflow", id: choice } : { kind: "unsupported" }
+      : await interpret(modelInput);
+    if (!choice && intent && (modelInput.targets.length || modelInput.workflows.length) &&
+        (decision?.kind === "answer" || decision?.kind === "unsupported")) {
+      decision = await interpret({ ...modelInput, knowledge: [], conversation: false });
+    }
+    if (conversation && !choice && (!decision || decision.kind === "unsupported")) {
+      const id = exactNavigationTarget(question, candidates.map(item => item.candidate));
+      if (id) decision = { kind: "target", id };
+    }
+    if (!decision) return reply.code(503).send({ error: "guidance_unavailable" });
     if ((await platform.resolve(installation.installationId, installation.origin))?.sessionEpoch !== installation.sessionEpoch ||
         await audienceFor(installation, roleToken) !== audience) return reply.code(404).send({ error: "unavailable" });
-    const decision = semanticDecision.safeParse(outcome);
-    if (!decision.success) return { kind: "unsupported" };
-    if (decision.data.kind === "clarify") {
-      const options = [...new Set((decision.data.ids ?? []).flatMap(id => {
-        const matched = targets.get(id)?.candidate;
-        const title = matched ? [matched.section, matched.label].filter(Boolean).join(" · ")
-          : safeUiLabel(available.find(item => item.id === id)?.title ?? "");
-        return title ? [title] : [];
-      }))];
-      return options.length > 1 ? { kind: "clarify", options } : { kind: "clarify" };
+    if (decision.kind === "answer") {
+      if (intent) return { kind: "clarify", message: "Одоогийн дэлгэцээс баталгаатай дараагийн алхам олдсонгүй. Аль хэсэг нээлттэй байгааг тодруулна уу." };
+      return conversation ? widgetAnswer(decision, knowledge) ?? { kind: "unsupported", reason: "ungrounded" } : { kind: "unsupported" };
     }
-    if (decision.data.kind === "workflow") {
-      const { id } = decision.data;
-      const selected = available.find(item => item.id === id);
+    if (decision.kind === "overview") {
+      const items = available.map(({ id }) => choices.get(id)).filter(item => item?.title);
+      if (conversation && !items.length) {
+        items.push(...candidates.map(item => item.candidate).filter(item => ["link", "tab", "menuitem"].includes(item.role))
+          .slice(0, 6).map(item => choices.get(item.id)));
+      }
+      return { kind: "overview", items: items.slice(0, 12) };
+    }
+    if (decision.kind === "clarify") {
+      const options = [...new Set(decision.ids ?? [])].filter(allowed)
+        .flatMap(id => choices.get(id)?.title ? [choices.get(id)!] : []);
+      const message = conversation && decision.message ? { message: scrubText(decision.message) } : {};
+      if (options.length < 2) return { kind: "clarify", ...message };
+      return presentation ? { kind: "clarify", choices: options, ...message } : { kind: "clarify", options: options.map(item => item.title) };
+    }
+    const explanation = conversation && "message" in decision && decision.message ? { message: scrubText(decision.message) } : {};
+    if (decision.kind === "workflow") {
+      const { id } = decision;
+      const selected = allowed(id) && available.find(item => item.id === id);
       const refreshed = selected && (await workflows(installation, audience)).find(item =>
         item.id === selected.id && item.version === selected.version);
-      return refreshed ? { kind: "workflow", ...refreshed } : { kind: "unsupported" };
+      if (!refreshed) return { kind: "unsupported", reason: "workflow_unavailable" };
+      if (presentation === "text" && !guidedReplies) return { kind: "offer", item: choices.get(id), ...explanation };
+      const first = refreshed.steps.find(step => step.kind === "guide");
+      const entry = first?.kind === "guide" ? entries.get(first.marker) : undefined;
+      return { kind: "workflow", ...refreshed, ...explanation, ...(entry ? { entry } : {}) };
     }
-    if (decision.data.kind !== "target") return decision.data;
-    const target = targets.get(decision.data.id);
-    if (!target) return { kind: "unsupported" };
-    if (!target.version) return { kind: "route", steps: target.steps };
+    if (decision.kind !== "target" && decision.kind !== "next" && decision.kind !== "finish") return decision;
+    const target = allowed(decision.id) && targets.get(decision.id);
+    if (!target) return { kind: "unsupported", reason: "route_unavailable" };
+    const { label, role, current: onScreen } = target.candidate;
+    const field = ["textbox", "select", "checkbox", "radio"].includes(role);
+    const canSubmit = (intent === "create" || intent === "update") && onScreen && role === "button" &&
+      completed.some(item => item.wait === "input") && looksLikeSubmit(label);
+    const wait = decision.kind === "finish" || (canSubmit && (decision.kind === "target" || decision.wait === "click"))
+      ? "submit" : decision.kind === "next" ? decision.wait : intent ? field ? "input" : "click" : undefined;
+    let continuation;
+    if (wait) {
+      const matchesRole = wait === "submit" ? canSubmit : wait === "input" ? field : ["button", "link", "tab", "menuitem"].includes(role);
+      if (!progressive || completed.length >= maxGuideSteps || completed.some(item => item.id === decision.id) ||
+          !matchesRole || (/\b(?:save|submit|delete|remove|publish|purchase|pay|confirm)\b|хадгал|устга|нийтлэх|баталгаажуул|төлөх/iu.test(label) && wait !== "submit")) {
+        return { kind: "unsupported", reason: "route_unavailable" };
+      }
+      continuation = { id: decision.id, wait, label };
+    }
+    if (presentation === "text" && !(guidedReplies && continuation)) {
+      return { kind: "offer", item: choices.get(decision.id), ...explanation, ...(continuation ? { replan: true } : {}) };
+    }
+    const route = { kind: "route" as const, steps: target.steps, ...explanation, ...(continuation ? { continuation } : {}) };
+    if (!target.version) return route;
     const runId = randomUUID();
     await guideOperations.begin(installation, target.audience, runId, target.version, target.steps.map(step => step.target));
-    return { kind: "route", steps: target.steps, ticket: feedbackTicket(installation, runId) };
+    return { ...route, ticket: feedbackTicket(installation, runId) };
   }));
   app.post(prefix + "/ui-guide/resume", protectedRoute(async (req, reply, installation) => {
     const parsed = workflowResumeInput.safeParse(req.body);

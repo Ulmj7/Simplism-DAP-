@@ -1,0 +1,11 @@
+groups:
+  - name: dap-availability
+    rules:
+      - alert: DAPMetricsTargetDown
+        expr: up{component=~".+"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DAP metrics target {{ $labels.instance }} is down"
+          description: "Prometheus could not scrape {{ $labels.component }} for one minute."

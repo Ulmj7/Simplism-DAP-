@@ -7,12 +7,14 @@ import { scrubText } from "@dap/security";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ReferenceHost } from "../compose.js";
 import { registerUiMapRoutes } from "../studio/ui-map-routes.js";
+import type { DiscoveryPolicy } from "../studio/discovery-policy.js";
 import type { createUiMapStore } from "../studio/ui-map-store.js";
 import type { createUiGuideOperations } from "../studio/ui-guide-operations.js";
 import type { Operator } from "./identity.js";
 import { documentInput, inputDigest, tenantInput, updateRequest, uuid } from "./store.js";
 import type { PlatformStore } from "./store.js";
 import type { TenantPool } from "../authoring/tenant-tx.js";
+import { createRecordedGuides } from "../studio/recorded-guides.js";
 import { registerWidgetPublications } from "./widget-publications.js";
 
 export interface WidgetAssets { readonly src: string; readonly apiOrigin: string; readonly integrity: string }
@@ -26,6 +28,7 @@ export function registerPlatformRoutes(server: FastifyInstance, deps: {
   monitoring?: Monitoring;
   uiMaps?: ReturnType<typeof createUiMapStore>;
   uiGuideOperations?: ReturnType<typeof createUiGuideOperations>;
+  discoveryPolicies?: ReadonlyMap<string, DiscoveryPolicy>;
   pool?: TenantPool;
 }) {
   const { store, host, assets } = deps;
@@ -39,12 +42,14 @@ export function registerPlatformRoutes(server: FastifyInstance, deps: {
       }
       operators.set(req, operator);
     });
+    const operator = (req: FastifyRequest) => operators.get(req);
+    const recordedGuides = deps.pool ? createRecordedGuides(deps.pool) : undefined;
     if (deps.pool) registerWidgetPublications(app, deps.pool, store);
+    recordedGuides?.registerRoutes(app, store, operator);
     if (deps.uiMaps && deps.uiGuideOperations) {
       await app.register(websocket, { options: { maxPayload: 12 * 1024 } });
       const monitoring = deps.monitoring ?? createMonitoring();
-      const operator = (req: FastifyRequest) => operators.get(req);
-      registerUiMapRoutes(app, store, deps.uiMaps, deps.uiGuideOperations, text => scrubText(text) === text, monitoring, operator);
+      registerUiMapRoutes(app, store, deps.uiMaps, deps.uiGuideOperations, text => scrubText(text) === text, monitoring, operator, deps.discoveryPolicies, recordedGuides);
       registerMonitoringRoutes(app, store, monitoring, deps.uiMaps, deps.uiGuideOperations, operator, deps.allowWrite);
     }
     async function submit(operator: Operator, action: string, params: unknown) {

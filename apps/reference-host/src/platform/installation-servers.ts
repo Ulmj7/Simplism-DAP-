@@ -6,19 +6,22 @@ import { createPostgresWalkthroughStore } from "../authoring/postgres-store.js";
 import { composeReferenceHost } from "../compose.js";
 import type { Environment } from "../config.js";
 import { createGuidanceModels } from "../guidance/models.js";
+import { createHttpMetrics } from "../http/metrics.js";
 import { createPostgresApplicationStore } from "../studio/postgres-application-store.js";
 import { createPostgresTargetStore } from "../studio/postgres-target-store.js";
 import { createRegistryCatalog } from "../studio/registries.js";
 import { createRegistryResolver } from "../studio/registry-resolver.js";
 import { createUiMapStore } from "../studio/ui-map-store.js";
 import { createUiGuideOperations } from "../studio/ui-guide-operations.js";
+import { discoveryPolicies } from "../studio/discovery-policy.js";
 import { platformExtension } from "./capabilities.js";
 import { createPlatformIdentity, PLATFORM_SCOPE } from "./identity.js";
 import { registerWidget } from "./public-api.js";
 import { registerPlatformRoutes } from "./routes.js";
 import { platformStore } from "./store.js";
 
-const sdkVersion = "v1.8.0";
+const sdkVersion = "v1.12.0";
+const robotVersions = ["v1.7.0", "v1.8.1"];
 const root = new URL("../../../../", import.meta.url);
 const dashboardDir = new URL("apps/admin-dashboard/", root);
 const widgetDir = new URL("deploy/widget/", root);
@@ -27,11 +30,14 @@ const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/u;
 
 export async function readWidgetAsset(version = sdkVersion): Promise<Buffer> {
   const agentFile = new URL(`${version}/agent.js`, widgetDir);
-  if (!["v1.3.0", "v1.4.0", "v1.5.0", "v1.6.0", "v1.7.0", sdkVersion].includes(version)) return readFile(agentFile);
-  const files = [new URL(version === sdkVersion ? `${sdkVersion}/ui-reader.js` : "v1.3.0/ui-reader.js", widgetDir)];
-  const mapVersion = version === "v1.7.0" ? "v1.6.0" : version;
+  const hasRobot = robotVersions.includes(version);
+  const semantic = ["v1.8.0", "v1.9.0", "v1.10.0", "v1.11.0", sdkVersion].includes(version);
+  if (!hasRobot && !semantic && !["v1.3.0", "v1.4.0", "v1.5.0", "v1.6.0"].includes(version)) return readFile(agentFile);
+  const runtimeVersion = ["v1.10.0", "v1.11.0", sdkVersion].includes(version) ? "v1.9.0" : version;
+  const files = [new URL(semantic ? `${runtimeVersion}/ui-reader.js` : "v1.3.0/ui-reader.js", widgetDir)];
+  const mapVersion = hasRobot ? "v1.6.0" : [sdkVersion, "v1.11.0"].includes(version) ? version : runtimeVersion;
   if (version !== "v1.3.0") files.push(new URL(`${mapVersion}/mapped-guide.js`, widgetDir));
-  if (version === sdkVersion) files.push(new URL(`${sdkVersion}/workflow.js`, widgetDir));
+  if (semantic) files.push(new URL(`${runtimeVersion}/workflow.js`, widgetDir));
   files.push(agentFile);
   const sources = await Promise.all(files.map(file => readFile(file, "utf8")));
   if (hasRobot) {
@@ -54,16 +60,19 @@ export async function startInstallationServers(env: Environment, listen: {
   if (publicOrigin) {
     const url = new URL(publicOrigin);
     if (url.protocol !== "https:" || url.origin !== publicOrigin) throw new Error("DAP_WIDGET_PUBLIC_ORIGIN must be an HTTPS origin");
+    if (!guidance.semanticUiModel) throw new Error("Configure a Widget guidance model and its provider API key");
   }
   const sessionKey = env.DAP_WIDGET_SESSION_KEY || (publicOrigin ? "" : randomBytes(32).toString("base64url"));
   if (sessionKey.length < 32) throw new Error("Set DAP_WIDGET_SESSION_KEY to at least 32 characters for the public widget");
   const apiOrigin = publicOrigin || `http://localhost:${env.DAP_WIDGET_PORT || listen.widgetPort}`;
   const sdk = await readWidgetAsset(sdkVersion);
   const robotImage = await readFile(new URL("robot-sprites.png", robotDir));
+  const sdkDigest = createHash("sha384").update(sdk).digest();
+  const revision = publicOrigin ? "" : `?rev=${sdkDigest.toString("hex").slice(0, 16)}`;
   const assets = {
-    src: `${apiOrigin}/agent/${sdkVersion}/agent.js`,
+    src: `${apiOrigin}/agent/${sdkVersion}/agent.js${revision}`,
     apiOrigin,
-    integrity: `sha384-${createHash("sha384").update(sdk).digest("base64")}`,
+    integrity: `sha384-${sdkDigest.toString("base64")}`,
   };
 
   const admin = fastify({ logger: false, bodyLimit: 64 * 1024 });
@@ -75,6 +84,12 @@ export async function startInstallationServers(env: Environment, listen: {
   };
 
   try {
+    const metrics = createHttpMetrics(env.DAP_METRICS_PORT, listen.host);
+    if (metrics) {
+      metrics.instrument(admin, route => route.startsWith("/api/") ? "platform-studio" : "admin-dashboard");
+      metrics.instrument(widget, "widget");
+      admin.addHook("onClose", metrics.close);
+    }
     const store = platformStore(pool);
     const auth = createPlatformIdentity();
     const extension = platformExtension(store);
@@ -92,6 +107,7 @@ export async function startInstallationServers(env: Environment, listen: {
     widget.setErrorHandler((_error, _request, reply) => reply.code(503).send({ error: "unavailable" }));
     registerPlatformRoutes(admin, {
       store, host, assets, pool, uiMaps: createUiMapStore(pool), uiGuideOperations: createUiGuideOperations(pool),
+      discoveryPolicies: discoveryPolicies(env),
       resolve: () => {
         const now = Date.now();
         return auth.trust({
@@ -106,6 +122,7 @@ export async function startInstallationServers(env: Environment, listen: {
       ["/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8"],
       ["/monitor.js", "monitor.js", "text/javascript; charset=utf-8"],
       ["/studio-map.js", "studio-map.js", "text/javascript; charset=utf-8"],
+      ["/recorded-guides.js", "recorded-guides.js", "text/javascript; charset=utf-8"],
       ["/studio-live-view.js", "studio-live-view.js", "text/javascript; charset=utf-8"],
       ["/dashboard.css", "dashboard.css", "text/css; charset=utf-8"],
     ] as const) {
@@ -138,6 +155,7 @@ export async function startInstallationServers(env: Environment, listen: {
     }
     await admin.listen({ host: listen.host, port: listen.adminPort });
     await widget.listen({ host: listen.host, port: listen.widgetPort });
+    await metrics?.start();
     return close;
   } catch (error) {
     await close();

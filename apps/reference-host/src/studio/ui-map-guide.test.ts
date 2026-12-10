@@ -2,13 +2,40 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { UiTarget } from "@dap/browser-runtime";
 import type { DiscoveredUiMap } from "./discover-ui-map.js";
-import { planMapGuide } from "./ui-map-guide.js";
+import { retainRecordedReveals } from "./discover-ui-map.js";
+import { planMapGuide, reachableMapTargets } from "./ui-map-guide.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const id = (target: UiTarget) => hash(JSON.stringify([target.page, target.section, target.role, target.name, target.marker]));
 const menu = { page: "/profile", role: "button", name: "Санхүү", section: [], marker: null };
 const link = { page: "/profile", role: "link", name: "Нэхэмжлэх", section: ["Санхүү"], marker: null };
 const create = { page: "/invoices", role: "button", name: "Шинэ нэхэмжлэх", section: ["Нэхэмжлэх"], marker: null };
+
+it("plans a dialog and recorded reveal on one URL only for Widget versions that verify witnesses", () => {
+  const edit = { ...menu, name: "Үнэ засах" };
+  const next = { ...edit, name: "Дараах", section: ["Эмчилгээ засах"], inDialog: true };
+  const price = { ...next, name: "Үнэ", role: "textbox" };
+  const root = { id: "root", page: edit.page, targets: [edit], truncated: false };
+  const dialog = { id: "dialog", page: edit.page, targets: [next], truncated: false };
+  const details = { id: "details", page: edit.page, targets: [price], truncated: false };
+  const opened = { from: "root", to: "dialog", action: { kind: "dialog" as const, target: edit, href: null },
+    status: "observed" as const, witnesses: [id(next)] };
+  const revealed = { from: "dialog", to: "details", action: { kind: "reveal" as const, target: next, href: null },
+    status: "observed" as const, witnesses: [id(price)], manual: true as const };
+  const saved: DiscoveredUiMap = { start: "root", states: [root, dialog, details], transitions: [opened, revealed], limited: false };
+  const refreshed = retainRecordedReveals({ ...saved, states: [root, dialog], transitions: [opened] }, saved);
+  const page = hash(edit.page);
+  expect(reachableMapTargets(refreshed, page, [id(edit)]).map(([key]) => key)).toEqual([id(edit)]);
+  const route = new Map(reachableMapTargets(refreshed, page, [id(edit)], true)).get(id(price));
+  expect(route?.steps).toMatchObject([
+    { kind: "dialog", page, after: page, witnesses: [id(next)] },
+    { kind: "reveal", page, after: page, witnesses: [id(price)] },
+    { kind: "target", page, target: id(price) },
+  ]);
+  const unverified = { ...refreshed, transitions: [opened, { ...revealed, witnesses: [] }] };
+  expect(new Map(reachableMapTargets(unverified, page, [id(edit)], true)).has(id(price))).toBe(false);
+});
+
 const map: DiscoveredUiMap = {
   start: "profile",
   states: [

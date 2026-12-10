@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: dap-lab
+
+resources:
+  - kubernetes.yaml
+
+configMapGenerator:
+  - name: dap-prometheus-config
+    files:
+      - prometheus.yml=prometheus/kubernetes.yml
+      - alerts.yml=prometheus/alerts.yml
+      - kubernetes-alerts.yml=prometheus/kubernetes-alerts.yml
+  - name: dap-grafana-datasources
+    files:
+      - grafana/provisioning/datasources/prometheus.yml
+  - name: dap-grafana-dashboard-provider
+    files:
+      - grafana/provisioning/dashboards/dap.yml
+  - name: dap-grafana-dashboards
+    files:
+      - grafana/dashboards/dap.json

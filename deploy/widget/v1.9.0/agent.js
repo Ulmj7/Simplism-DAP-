@@ -1,0 +1,541 @@
+(() => {
+  const script = document.currentScript;
+  const installationId = script?.dataset.install;
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(installationId ?? "")) return;
+
+  let apiOrigin;
+  try {
+    const api = new URL(script.dataset.apiOrigin);
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(api.hostname);
+    if (api.origin !== script.dataset.apiOrigin || (api.protocol !== "https:" && !(local && api.protocol === "http:"))) return;
+    apiOrigin = api.origin;
+  } catch {
+    return;
+  }
+
+  const installed = Symbol.for("dap.widget.installations");
+  const active = window[installed] ??= new Set();
+  const key = `${apiOrigin}:${installationId}`;
+  if (active.has(key)) return;
+  active.add(key);
+
+  const api = `${apiOrigin}/api/widget/v1/${installationId}`;
+  const serviceUnavailable = "AI үйлчилгээ түр боломжгүй байна. Дахин оролдоно уу.";
+  const invalidQuestion = "1–500 тэмдэгттэй асуулт бичнэ үү.";
+
+  function request(path, options = {}) {
+    return fetch(api + path, {
+      ...options, credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10000),
+    });
+  }
+
+  async function bootstrap() {
+    const response = await request("/bootstrap");
+    if (!response.ok) return null;
+    const result = await response.json();
+    return typeof result?.name === "string" && typeof result.session === "string" && result.session ? result : null;
+  }
+
+  function element(tag, text, style) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (style) Object.assign(node.style, style);
+    return node;
+  }
+
+  function statusMessage(status) {
+    if (status === 401) return "Сесс дууссан байна. Дахин оролдоно уу.";
+    if (status === 404) return "Энэ вебэд туслах түр боломжгүй байна.";
+    if (status === 422) return invalidQuestion;
+    if (status === 429) return "Хэт олон асуулт илгээсэн байна. Түр хүлээгээд дахин оролдоно уу.";
+    return serviceUnavailable;
+  }
+
+  function replyContent(result) {
+    if (result?.kind === "answer" && typeof result.answer === "string") {
+      const sources = Array.isArray(result.sources)
+        ? result.sources.map(source => source?.title).filter(title => typeof title === "string")
+        : [];
+      return { text: result.answer, sources };
+    }
+    if (result?.kind === "clarify" && typeof result.message === "string") {
+      return { text: result.message };
+    }
+    if (result?.kind === "walkthrough" && typeof result.title === "string") {
+      return { text: `Санал болгосон заавар: ${result.title}` };
+    }
+    return null;
+  }
+
+  function responseMessage(result) {
+    if (result?.kind === "pending") return "Байгууллагын мэдлэгийн сан хараахан бэлэн болоогүй байна.";
+    if (result?.kind !== "unsupported") return serviceUnavailable;
+    if (["model_unavailable", "unavailable"].includes(result.reason)) return serviceUnavailable;
+    if (result.reason === "query_invalid") return invalidQuestion;
+    return "Энэ асуултад тохирох хариулт олдсонгүй.";
+  }
+
+  function destination(raw, currentPage = false) {
+    try {
+      const url = new URL(raw, location.href);
+      if (url.origin !== location.origin || url.username || url.password || url.href.length > 400) return null;
+      if (url.search && !currentPage) return null;
+      if (url.hash && (!/^#!?\//u.test(url.hash) || url.hash.includes("?"))) {
+        if (!currentPage || /^#!?\//u.test(url.hash)) return null;
+        return url.pathname;
+      }
+      return url.pathname + url.hash;
+    } catch { return null; }
+  }
+  function currentRoute() {
+    return destination(location.href, true);
+  }
+  function invalidField(node) {
+    return Boolean(node?.matches("[aria-invalid=true],[aria-invalid=grammar],[aria-invalid=spelling],input:invalid,select:invalid,textarea:invalid"));
+  }
+
+  function createPageGuide(host, root, panel, requestGuide, resumeGuide, report, reportWorkflow, setStatus, openPanel) {
+    const reader = createUiReader(host);
+    let route = currentRoute();
+    let highlighted;
+    let activeError;
+    let revision = 0;
+    let lastInteraction;
+    const ring = element("div", undefined, { position: "fixed", pointerEvents: "none", border: "3px solid #149487",
+      borderRadius: "7px", zIndex: "2147483000", boxSizing: "border-box" });
+    const tip = element("div", undefined, { position: "fixed", pointerEvents: "none", padding: "7px 10px",
+      background: "#145c55", color: "white", font: "14px system-ui", borderRadius: "6px",
+      maxWidth: "min(260px, calc(100vw - 20px))", zIndex: "2147483001" });
+    tip.setAttribute("role", "status");
+    tip.hidden = ring.hidden = true;
+    root.append(ring, tip);
+    const dialogTip = element("div", undefined, {
+      position: "sticky", bottom: "0", background: "#145c55", color: "white",
+      padding: "6px 8px", pointerEvents: "none", font: "14px system-ui",
+    });
+    dialogTip.setAttribute("data-ai-ignore", "");
+    dialogTip.setAttribute("role", "status");
+    const nextLink = element("a", "Хуудас руу очих", { display: "inline-block", margin: "8px 0", color: "#145c55" });
+    nextLink.hidden = true;
+    nextLink.style.display = "none";
+    panel.append(nextLink);
+
+    function hideHighlight() {
+      if (highlighted?.dialog) {
+        const { node, outline, priority, applied } = highlighted;
+        if (node.style.outline === applied && node.style.getPropertyPriority("outline") === "important") {
+          node.style.setProperty("outline", outline, priority);
+        }
+        dialogTip.remove();
+      }
+      highlighted = null;
+      ring.hidden = tip.hidden = true;
+    }
+    function placeHighlight() {
+      if (!highlighted) return;
+      const { node, error, dialog } = highlighted;
+      if (!reader.available(node) || (error && !invalidField(node))) {
+        hideHighlight();
+        return;
+      }
+      if (dialog) {
+        ring.hidden = tip.hidden = true;
+        return;
+      }
+      const rect = node.getBoundingClientRect();
+      const onScreen = rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth;
+      ring.hidden = tip.hidden = !onScreen;
+      if (!onScreen) return;
+      Object.assign(ring.style, { left: `${rect.left - 3}px`, top: `${rect.top - 3}px`,
+        width: `${rect.width + 6}px`, height: `${rect.height + 6}px` });
+      const left = Math.max(8, Math.min(rect.left, innerWidth - tip.offsetWidth - 8));
+      const top = rect.bottom + tip.offsetHeight + 8 < innerHeight ? rect.bottom + 6 : Math.max(8, rect.top - tip.offsetHeight - 6);
+      Object.assign(tip.style, { left: `${left}px`, top: `${top}px` });
+    }
+    function highlight(node, message, error = false) {
+      hideHighlight();
+      const dialog = node.closest("dialog[open]");
+      highlighted = { node, error, dialog, outline: node.style.outline, priority: node.style.getPropertyPriority("outline") };
+      tip.textContent = message;
+      if (dialog) {
+        node.style.setProperty("outline", "3px solid rgb(20, 148, 135)", "important");
+        highlighted.applied = node.style.outline;
+        dialogTip.textContent = message;
+        dialog.append(dialogTip);
+      }
+      if (!error) node.scrollIntoView({ block: "nearest", inline: "nearest" });
+      placeHighlight();
+    }
+    function clearNextLink() {
+      nextLink.hidden = true;
+      nextLink.style.display = "none";
+      nextLink.removeAttribute("href");
+    }
+    const mapped = createMappedGuide(reader, {
+      storageKey: `dap-ui-route-v3:${key}`, report, currentRoute, destination, openPanel, highlight,
+      clearHighlight: hideHighlight, setStatus,
+      async onArrival(handoff) {
+        const run = revision;
+        const selected = await resumeGuide(handoff);
+        if (run !== revision) return;
+        if (selected.kind === "workflow") workflow.start(selected);
+        else setStatus(selected.error || "Заавар өөрчлөгдсөн байна. Дахин асууна уу.");
+      },
+    });
+    const acknowledge = element("button", "Үргэлжлүүлэх");
+    acknowledge.type = "button";
+    acknowledge.hidden = true;
+    panel.append(acknowledge);
+    const workflow = createWidgetWorkflow(reader, {
+      storageKey: `dap-ui-workflow:${key}`, resumeGuide, openPanel, highlight, hideHighlight, setStatus,
+      nextLink, clearNextLink, acknowledge, destination, reportWorkflow,
+    });
+    function navigate() {
+      const next = currentRoute();
+      if (route === next) return;
+      route = next;
+      revision++;
+      activeError = null;
+      hideHighlight();
+    }
+    document.addEventListener("click", event => {
+      const target = event.target;
+      if (!(target instanceof Element) || host.contains(target)) return;
+      lastInteraction = { target, at: Date.now() };
+      mapped.click(event);
+    }, true);
+    document.addEventListener("focusout", event => {
+      if (event.target instanceof Element && !host.contains(event.target)) {
+        lastInteraction = { target: event.target, at: Date.now() };
+      }
+    }, true);
+    document.addEventListener("invalid", event => {
+      if (event.target instanceof HTMLElement && reader.available(event.target) && !activeError) {
+        activeError = event.target;
+        highlight(activeError, activeError.validity?.valueMissing ? "Энэ талбарыг бөглөнө үү." : "Энэ талбарын мэдээллээ шалгана уу.", true);
+      }
+    }, true);
+    document.addEventListener("input", () => {
+      if (activeError && !invalidField(activeError)) {
+        activeError = null;
+        if (highlighted?.error) hideHighlight();
+      }
+    }, true);
+    new MutationObserver(records => {
+      const changes = records.filter(record => !host.contains(record.target));
+      if (!changes.length) return;
+      navigate();
+      placeHighlight();
+      if (activeError && (!activeError.isConnected || !invalidField(activeError))) activeError = null;
+      const form = lastInteraction?.target.closest("form");
+      if (!activeError && !highlighted && lastInteraction && Date.now() - lastInteraction.at < 4000) {
+        const changed = changes.find(record => record.attributeName === "aria-invalid" && record.target instanceof HTMLElement &&
+          reader.available(record.target) && invalidField(record.target) &&
+          (record.target === lastInteraction.target || (form && form.contains(record.target))));
+        if (changed) {
+          activeError = changed.target;
+          highlight(activeError, "Энэ талбарын мэдээллээ шалгана уу.", true);
+        }
+      }
+      workflow.refresh();
+      void mapped.refresh(true);
+    }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ["aria-invalid", "aria-expanded", "aria-selected", "aria-label", "aria-labelledby",
+        "href", "open", "hidden", "disabled", "class", "aria-hidden", "data-ai-id", "data-ai-private", "data-ai-ignore", "data-ai-redact"] });
+    addEventListener("scroll", placeHighlight, true);
+    addEventListener("resize", placeHighlight);
+    addEventListener("hashchange", navigate);
+    addEventListener("popstate", navigate);
+    setInterval(() => {
+      navigate();
+      placeHighlight();
+      workflow.refresh();
+      void mapped.refresh();
+    }, 400);
+    script.addEventListener("dap:highlight-target", event => {
+      const resolved = reader.resolve(event.detail);
+      revision++;
+      clearNextLink();
+      mapped.cancel();
+      workflow.cancel();
+      if (resolved.status === "found") {
+        highlight(resolved.node, "Тохирох элемент энд байна.");
+      }
+      script.dispatchEvent(new CustomEvent("dap:target-result", { detail: resolved.status }));
+    });
+    return async (query, presentation, context, choice) => {
+      const run = ++revision;
+      const view = reader.guideSnapshot();
+      mapped.cancel();
+      workflow.cancel();
+      if (!view.page || !globalThis.crypto?.subtle) {
+        setStatus("Энэ дэлгэцийн мэдээллийг уншиж чадсангүй.");
+        return;
+      }
+      const hash = async value => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))),
+        byte => byte.toString(16).padStart(2, "0")).join("");
+      const controls = await Promise.all(view.targets.map(async ({ page, section, role, name, marker, guideLabel, guideSection }) => ({
+        id: await hash(JSON.stringify([page, section, role, name, marker])),
+        label: guideLabel, section: guideSection, role, marker,
+      })));
+      const result = await requestGuide("/ui-guide", { query, page: await hash(view.page), title: view.title, controls, stateTransitions: true, presentation, context, choice });
+      if (run !== revision || reader.currentPage() !== view.page) {
+        if (run === revision || !highlighted) setStatus("Дэлгэц өөрчлөгдлөө. Одоогийн хуудаснаас дахин асууна уу.");
+        return;
+      }
+      if (result.kind === "workflow" && result.entry) {
+        await mapped.start({ kind: "route", steps: result.entry, handoff: { guideId: result.id, version: result.version } });
+      } else if (result.kind === "workflow") workflow.start(result);
+      else if (result.kind === "route") await mapped.start(result);
+      return result;
+    };
+  }
+
+  async function mount() {
+    let session = await bootstrap();
+    if (!session) {
+      active.delete(key);
+      return;
+    }
+
+    const host = element("div", undefined, { position: "fixed", right: "20px", bottom: "20px", zIndex: "2147483000" });
+    const root = host.attachShadow({ mode: "open" });
+    const buttonStyle = {
+      background: "#145c55", color: "#fff", border: "1px solid #fff", borderRadius: "10px", cursor: "pointer",
+      padding: "10px 15px", font: "600 14px system-ui",
+    };
+    const launcher = element("button", session.name, {
+      ...buttonStyle, maxWidth: "min(300px, calc(100vw - 40px))", overflowWrap: "anywhere",
+    });
+    launcher.type = "button";
+    launcher.setAttribute("aria-expanded", "false");
+    launcher.setAttribute("aria-controls", "dap-agent-panel");
+    const panel = element("section", undefined, {
+      position: "absolute", right: "0", bottom: "calc(100% + 8px)", width: "min(360px, calc(100vw - 40px))",
+      maxHeight: "calc(100dvh - 100px)", overflowY: "auto", boxSizing: "border-box", padding: "15px",
+      border: "1px solid #dce3eb", background: "#fff", borderRadius: "10px", color: "#1b2736",
+      boxShadow: "0 6px 20px #1b273633", font: "14px system-ui", overflowWrap: "anywhere",
+    });
+    panel.id = "dap-agent-panel";
+    panel.setAttribute("aria-labelledby", "dap-agent-title");
+    panel.hidden = true;
+    const heading = element("strong", session.name);
+    heading.id = "dap-agent-title";
+    const conversation = element("div", undefined, { maxHeight: "min(280px, 40dvh)", overflowY: "auto" });
+    conversation.setAttribute("role", "log");
+    conversation.setAttribute("aria-label", "Асуулт, хариулт");
+    const form = element("form", undefined, { marginTop: "12px" });
+    const label = element("label", "Асуултаа бичнэ үү");
+    label.htmlFor = "dap-agent-question";
+    const input = element("textarea", undefined, {
+      boxSizing: "border-box", width: "100%", padding: "8px", font: "inherit",
+      backgroundColor: "#fff", color: "#172536", border: "1px solid #dce3eb",
+      borderRadius: "6px", resize: "vertical", margin: "4px 0 8px",
+    });
+    input.id = "dap-agent-question";
+    input.rows = 2;
+    input.maxLength = 500;
+    const submit = element("button", "Илгээх", buttonStyle);
+    submit.type = "submit";
+    const status = element("p", undefined, { margin: "8px 0 0", color: "#435465" });
+    status.setAttribute("role", "status");
+    const uiHelp = element("button", "Дэлгэц дээр заах", {
+      ...buttonStyle, marginLeft: "6px", background: "#fff", color: "#145c55", borderColor: "#145c55",
+    });
+    uiHelp.type = "submit";
+    form.append(label, input, submit, uiHelp, status);
+    const suggestions = element("div", undefined, { display: "grid", gap: "6px", marginTop: "6px" });
+    panel.append(heading, conversation, form, suggestions);
+
+    function showReply(question, { text, sources }) {
+      const exchange = element("div");
+      exchange.append(
+        element("p", question, { background: "#eef3f5", padding: "8px", borderRadius: "6px", whiteSpace: "pre-wrap" }),
+        element("p", text, { whiteSpace: "pre-wrap" }),
+      );
+      if (sources?.length) {
+        const list = element("ul", undefined, { marginTop: "4px", paddingLeft: "20px" });
+        for (const source of sources) list.append(element("li", source));
+        exchange.append(element("strong", "Эх сурвалж"), list);
+      }
+      conversation.append(exchange);
+      conversation.scrollTop = conversation.scrollHeight;
+    }
+
+    async function send(path, payload) {
+      const post = () => request(path, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.session}`, "Content-Type": "application/json" },
+        keepalive: path === "/ui-route-feedback", body: JSON.stringify(payload),
+      });
+      let response = await post();
+      if (response.status === 401) {
+        const refreshed = await bootstrap();
+        if (refreshed) {
+          session = refreshed;
+          heading.textContent = session.name;
+          launcher.textContent = session.name;
+          response = await post();
+        }
+      }
+      return response;
+    }
+
+    async function requestGuide(path, payload) {
+      try {
+        const endpoint = session.roleEndpoint;
+        let roleToken;
+        if (typeof endpoint === "string" && /^\/(?!\/)[A-Za-z0-9._~/-]{1,159}$/u.test(endpoint)) {
+          try {
+            const response = await fetch(endpoint, { credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(3000) });
+            const role = response.ok ? await response.json() : null;
+            if (typeof role?.token === "string" && role.token.length <= 1500) roleToken = role.token;
+          } catch { /* Public guidance is available without verified role evidence. */ }
+        }
+        const response = await send(path, { ...payload, ...(roleToken ? { roleToken } : {}) });
+        return response.ok ? await response.json() : { error: statusMessage(response.status) };
+      } catch {
+        return { error: "Сервертэй холбогдож чадсангүй. Дахин оролдоно уу." };
+      }
+    }
+
+    const resumeGuide = payload => requestGuide("/ui-guide/resume", payload);
+
+    async function report(feedback) {
+      try { await send("/ui-route-feedback", feedback); }
+      catch { /* Feedback cannot interrupt visible guidance. */ }
+    }
+
+    async function reportWorkflow(walkthroughId, runId, event) {
+      try { await send("/events", { walkthroughId, runId, event }); }
+      catch { /* Feedback cannot interrupt visible guidance. */ }
+    }
+
+    function openPanel() {
+      panel.hidden = false;
+      launcher.setAttribute("aria-expanded", "true");
+    }
+    const guide = createPageGuide(host, root, panel, requestGuide, resumeGuide, report, reportWorkflow, message => { status.textContent = message; }, openPanel);
+
+    let pending = false;
+    let clarification;
+    function offer(item, action, label = item.title) {
+      const button = element("button", label, buttonStyle);
+      button.type = "button";
+      button.addEventListener("click", action);
+      suggestions.append(button);
+    }
+
+    async function submitQuestion(query, presentation, choice, context = clarification) {
+      if (pending) return;
+      if (!query || query.length > 500) {
+        status.textContent = invalidQuestion;
+        return;
+      }
+      pending = true;
+      clarification = undefined;
+      suggestions.replaceChildren();
+      submit.disabled = uiHelp.disabled = true;
+      input.readOnly = true;
+      status.textContent = "Хариулт бэлдэж байна…";
+      try {
+        const result = await guide(query, presentation, context, choice);
+        if (!result || result.kind === "route" || result.kind === "workflow") return;
+        if (result.kind === "overview") {
+          const items = result.items.filter(item => item?.title);
+          showReply(query, { text: items.length
+            ? items.map(item => item.description ? item.title + " — " + item.description : item.title).join("\n")
+            : "Энэ дэлгэцэд одоогоор нийтэлсэн заавар алга." });
+          for (const item of items) offer(item, () => void submitQuestion(item.title, "screen", item.id, null));
+          status.textContent = "";
+          input.value = "";
+          return;
+        }
+        if (result.kind === "offer" && result.item?.title) {
+          const item = result.item;
+          showReply(query, { text: item.description || item.title });
+          offer(item, () => void submitQuestion(query, "screen", item.id, null), "Зааврыг эхлүүлэх");
+          status.textContent = "";
+          input.value = "";
+          return;
+        }
+        if (result.kind === "clarify") {
+          status.textContent = "Та аль үйлдлийг хийх гэж байна вэ?";
+          if (result.choices?.length) {
+            const nextContext = { question: context?.question ?? query, ids: result.choices.map(item => item.id) };
+            clarification = nextContext;
+            for (const item of result.choices) offer(item, () => void submitQuestion(item.title, presentation, item.id, nextContext));
+            offer({ title: "Шинэ асуулт" }, () => {
+              clarification = undefined;
+              suggestions.replaceChildren();
+              status.textContent = "";
+              input.focus();
+            });
+          }
+          input.value = "";
+          return;
+        }
+        if (presentation === "screen" || choice || context || result.kind !== "unsupported") {
+          status.textContent = result.error || ({
+            no_guidance: "Энэ дэлгэцэд ашиглах эсвэл таны дүрд нийтэлсэн заавар алга.",
+            workflow_unavailable: "Сонгосон заавар өөрчлөгдсөн байна. Дахин асууна уу.",
+            route_unavailable: "Одоогийн дэлгэцээс тохирох элемент рүү хүрэх зам олдсонгүй.",
+          })[result.reason] || "Энэ зорилгод тохирох баталгаажсан заавар олдсонгүй.";
+          return;
+        }
+        const response = await send("/ask", { query });
+        if (!response.ok) {
+          status.textContent = statusMessage(response.status);
+          return;
+        }
+        const answer = await response.json().catch(() => null);
+        const reply = replyContent(answer);
+        if (!reply) {
+          status.textContent = responseMessage(answer);
+          return;
+        }
+        showReply(query, reply);
+        input.value = "";
+        status.textContent = "";
+      } catch {
+        status.textContent = "Сервертэй холбогдож чадсангүй. Сүлжээгээ шалгаад дахин оролдоно уу.";
+      } finally {
+        pending = false;
+        submit.disabled = uiHelp.disabled = false;
+        input.readOnly = false;
+      }
+    }
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      void submitQuestion(input.value.trim(), event.submitter === uiHelp ? "screen" : "text");
+    });
+
+    function close() {
+      panel.hidden = true;
+      launcher.setAttribute("aria-expanded", "false");
+      launcher.focus();
+    }
+    launcher.addEventListener("click", () => {
+      if (!panel.hidden) {
+        close();
+        return;
+      }
+      openPanel();
+      input.focus();
+    });
+    root.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !panel.hidden) {
+        event.stopPropagation();
+        close();
+      }
+    });
+    root.append(panel, launcher);
+    document.body.append(host);
+  }
+
+  function start() {
+    void mount().catch(() => { active.delete(key); });
+  }
+  if (document.body) start();
+  else document.addEventListener("DOMContentLoaded", start, { once: true });
+})();

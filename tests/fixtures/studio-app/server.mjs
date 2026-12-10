@@ -98,6 +98,49 @@ function validOrigin(value) {
   } catch { return false; }
 }
 
+function explorationPage() {
+  return `<!doctype html><meta charset="utf-8"><main aria-busy="true"><h1>Opening Dashboard</h1></main>
+<script>
+const main = document.querySelector('main');
+const controls = Array.from({ length: 90 }, (_, i) => '<button type="button">Control ' + (i + 1) + '</button>').join('');
+const rows = '<p>Dashboard row</p>'.repeat(520);
+function render() {
+  if (location.pathname === '/exploration/series') {
+    main.innerHTML = '<h1>Series</h1><button type="button" aria-haspopup="dialog" aria-controls="editor" data-ai-id="series.create">New series</button>' +
+      '<dialog id="editor"><h2>Create series</h2><label>Type<select data-ai-id="series.type"><option value="">Choose</option><option value="sample">Sample</option></select></label><div id="fields"></div><button type="button" id="save">Save</button></dialog>';
+    main.querySelector('[data-ai-id="series.create"]').onclick = () => main.querySelector('dialog').showModal();
+    main.querySelector('select').onchange = () => {
+      main.querySelector('#fields').innerHTML = '<label>Series name <input type="text" data-ai-id="series.name"></label>';
+      main.querySelector('input').oninput = () => {
+        if (!main.querySelector('#preview')) main.querySelector('#fields').insertAdjacentHTML('beforeend', '<button id="preview" type="button">Preview card</button>');
+      };
+      void fetch('/exploration/save', { method: 'POST' }).catch(() => {});
+    };
+    main.querySelector('#save').onclick = () => fetch('/exploration/save', { method: 'POST' });
+  } else if (location.pathname === '/exploration/episodes') {
+    main.innerHTML = '<h1>Episodes</h1><button type="button">Filter episodes</button>';
+  } else {
+    main.innerHTML = '<h1>Dashboard</h1><hr><nav><a href="/exploration/series">Series</a> <a href="/exploration/episodes">Episodes</a></nav>' +
+      '<div id="shadow"></div><div id="private-shadow" data-ai-private></div><iframe src="/exploration/frame"></iframe><iframe srcdoc="&lt;button&gt;Protected frame&lt;/button&gt;"></iframe>' + controls + rows;
+    main.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML = '<button type="button">Shadow control</button>';
+    main.querySelector('#private-shadow').attachShadow({ mode: 'open' }).innerHTML = '<button type="button">Private shadow control</button>';
+  }
+  main.setAttribute('aria-busy', 'false');
+}
+document.addEventListener('click', event => {
+  const link = event.target.closest('a');
+  if (!link) return;
+  event.preventDefault();
+  history.pushState(null, '', link.href);
+  setTimeout(render, 650);
+});
+addEventListener('popstate', () => setTimeout(render, 400));
+fetch('/exploration/refresh', { method: 'POST' }).then(response => {
+  if (response.ok && document.cookie.includes('studio_fixture=ready')) render();
+}).catch(() => {});
+</script>`;
+}
+
 /**
  * @param {object} [options]
  * @param {string} [options.host] a loopback address; the server never binds anywhere else
@@ -122,11 +165,25 @@ export async function startFixtureApp({ host = "127.0.0.1", port = 0, name = "B"
   }
   const embed = embedScriptPath === undefined ? undefined : await readFile(embedScriptPath);
   const seen = [];
+  let explorationRefreshes = 0;
+  let explorationWrites = 0;
   const server = createServer((request, response) => {
     seen.push(String(request.headers.host ?? ""));
     const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
     const path = (request.url ?? "").split("?", 1)[0];
-    if (path === "/dap-embed.js" && embed !== undefined) {
+    if (request.method === "POST" && path === "/exploration/refresh") {
+      explorationRefreshes++;
+      response.writeHead(204, { ...headers, "set-cookie": "studio_fixture=ready; Path=/; SameSite=Lax" }).end();
+    } else if (request.method === "POST" && path === "/exploration/save") {
+      explorationWrites++;
+      response.writeHead(204, headers).end();
+    } else if (request.method === "GET" && path === "/exploration/status") {
+      response.writeHead(200, { ...headers, "content-type": "application/json" }).end(JSON.stringify({ explorationRefreshes, explorationWrites }));
+    } else if (request.method === "GET" && path === "/exploration/frame") {
+      response.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8" }).end("<button type=button>Frame control</button>");
+    } else if (request.method === "GET" && ["/exploration", "/exploration/series", "/exploration/episodes"].includes(path)) {
+      response.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8" }).end(explorationPage());
+    } else if (path === "/dap-embed.js" && embed !== undefined) {
       if (request.method === "GET") response.writeHead(200, { ...headers, "content-type": "text/javascript; charset=utf-8" }).end(embed);
       else response.writeHead(405, { ...headers, allow: "GET" }).end();
     } else if (request.method !== "GET" && request.method !== "HEAD") {

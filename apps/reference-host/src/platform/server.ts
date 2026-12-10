@@ -6,6 +6,7 @@ import { createPostgresWalkthroughStore } from "../authoring/postgres-store.js";
 import { registerAuthoringRoutes } from "../authoring/routes.js";
 import { composeReferenceHost } from "../compose.js";
 import { createGuidanceModels } from "../guidance/models.js";
+import { createHttpMetrics } from "../http/metrics.js";
 import { registerApplicationRoutes } from "../studio/application-routes.js";
 import { createApplicationExtension } from "../studio/application-capabilities.js";
 import { createTargetExtension } from "../studio/target-capabilities.js";
@@ -15,6 +16,7 @@ import { createMonitoring } from "../studio/monitoring.js";
 import { registerStudioBrowser } from "../studio/browser.js";
 import { createUiGuideOperations } from "../studio/ui-guide-operations.js";
 import { createUiMapStore } from "../studio/ui-map-store.js";
+import { discoveryPolicies } from "../studio/discovery-policy.js";
 import { createRegistryCatalog } from "../studio/registries.js";
 import { createRegistryResolver } from "../studio/registry-resolver.js";
 import { platformExtension } from "./capabilities.js";
@@ -48,7 +50,8 @@ async function main() {
   const auth = operatorAuth(env);
   const databaseUrl = required("DAP_DATABASE_URL");
   const sessionKey = required("DAP_WIDGET_SESSION_KEY");
-  const guidance = createGuidanceModels(env, { defaultProvider: "anthropic" });
+  const guidance = createGuidanceModels(env);
+  if (!guidance.semanticUiModel) throw new Error("Configure a Widget guidance model and its provider API key");
   const bindHost = env.DAP_PLATFORM_HTTP_HOST ?? "127.0.0.1";
   if (bindHost !== "127.0.0.1" && bindHost !== "0.0.0.0") throw new Error("Invalid platform bind address");
   const port = Number(env.DAP_PLATFORM_PORT ?? 8796);
@@ -56,6 +59,11 @@ async function main() {
   const pool = createAuthoringPool(databaseUrl);
   const app = fastify({ logger: false, bodyLimit: 64 * 1024, onProtoPoisoning: "error", onConstructorPoisoning: "error" });
   try {
+    const metrics = createHttpMetrics(env.DAP_METRICS_PORT, bindHost);
+    if (metrics) {
+      metrics.instrument(app, route => route.startsWith("/api/widget/") ? "widget" : "platform-studio");
+      app.addHook("onClose", metrics.close);
+    }
     const store = platformStore(pool);
     const monitoring = createMonitoring();
     const walkthroughs = createPostgresWalkthroughStore(pool);
@@ -111,9 +119,11 @@ async function main() {
     registerPlatformRoutes(app, {
       store, host, assets, pool, monitoring, resolve: req => auth.resolve(req.headers), uiMaps: createUiMapStore(pool),
       uiGuideOperations: createUiGuideOperations(pool),
+      discoveryPolicies: discoveryPolicies(env),
       allowWrite: req => req.headers.origin === adminOrigin,
     });
     await app.listen({ host: bindHost, port });
+    await metrics?.start();
     console.log(`DAP platform listening on ${bindHost}:${port}`);
     let closing = false;
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => {

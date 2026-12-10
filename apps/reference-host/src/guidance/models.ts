@@ -12,9 +12,9 @@ export interface GuidanceModels {
 }
 
 export function createGuidanceModels(env: Environment, {
-  defaultProvider = env.ANTHROPIC_API_KEY ? "anthropic" : undefined, fetchImpl, timers,
+  defaultProvider = env.OPENAI_API_KEY ? "openai" : env.ANTHROPIC_API_KEY ? "anthropic" : undefined, fetchImpl, timers,
 }: {
-  defaultProvider?: "fake" | "anthropic";
+  defaultProvider?: "fake" | "anthropic" | "openai";
   fetchImpl?: GuidanceFetch | undefined;
   timers?: GuidanceTimers;
 } = {}): GuidanceModels {

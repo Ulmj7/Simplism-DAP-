@@ -12,7 +12,7 @@
  *   label       plain text, 1 to 80 characters, none of `< > & " ' \``  (the walkthrough registry's text rule); description the same up to 240
  *   route       a route name: lower-case first letter, then letters and digits only, at most 40 (stricter than the walkthrough route rule on purpose: the managed postcondition
  *               `route.<route>` must stay a dotted `area.name` the editor's strict registry parser accepts)
- *   page        `/` or `/#/segment(/segment)*` (hash-routed pages only, no query), at most 120
+ *   page        / or /#/segment(/segment)* by default. Recorded guides also accept absolute paths., at most 120
  * Issues are FIXED phrases that name the field and never repeat what was supplied.
  */
 import { z } from "zod";
@@ -31,6 +31,7 @@ export const MAX_ROUTE_CHARS = 40;
 export const MAX_PAGE_CHARS = 120;
 export const ROUTE_NAME_PATTERN = /^[a-z][A-Za-z0-9]{0,39}$/;
 export const PAGE_PATTERN = /^\/(#\/[A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*)?$/;
+const PATH_ROUTE_PATTERN = /^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*)?$/u;
 /** At most this many routes and targets per application (also enforced by triggers in the database, race-safe). */
 export const MAX_ROUTES_PER_APPLICATION = 20;
 export const MAX_TARGETS_PER_APPLICATION = 200;
@@ -69,6 +70,8 @@ export const isTargetId = (value: unknown): value is string =>
   typeof value === "string" && value.length <= MAX_TARGET_ID_CHARS && TARGET_ID_PATTERN.test(value) && !RESERVED_TARGET_PREFIXES.includes(value.split(".")[0] ?? "");
 export const isRouteName = (value: unknown): value is string => typeof value === "string" && ROUTE_NAME_PATTERN.test(value);
 export const isPage = (value: unknown): value is string => typeof value === "string" && value.length <= MAX_PAGE_CHARS && PAGE_PATTERN.test(value);
+export const isRecordedPage = (value: unknown): value is string => typeof value === "string" && value.length <= MAX_PAGE_CHARS &&
+  (isPage(value) || PATH_ROUTE_PATTERN.test(value)) && !/(?:^|\/)(?:\.|\.\.)(?:\/|$)/u.test(value);
 export const managedPostconditionName = (route: string): string => `route.${route}`;
 
 // --- stored shapes ----------------------------------------------------------------------------------------------------------------------------------------
@@ -120,7 +123,7 @@ const KEYS: readonly string[] = ["targetId", "route", "page", "elementRole", "la
  * The structural check of one registration, in the capability's parameter shape (`elementRole`: the name `role` is a reserved Gateway parameter name). The label and description are
  * trimmed; the operations are de-duplicated and kept in the canonical order. A fresh frozen object is returned.
  */
-export function validateTargetRegistration(input: unknown): TargetValidation {
+export function validateTargetRegistration(input: unknown, allowPath = false): TargetValidation {
   const issues: string[] = [];
   const P = TARGET_ISSUE_PHRASES;
   if (input === null || typeof input !== "object" || Array.isArray(input)) return Object.freeze({ ok: false, issues: Object.freeze([P.shape]) });
@@ -131,7 +134,7 @@ export function validateTargetRegistration(input: unknown): TargetValidation {
   } catch { return Object.freeze({ ok: false, issues: Object.freeze([P.shape]) }); }
   if (!isTargetId(bag.targetId)) issues.push(P.targetId);
   if (!isRouteName(bag.route)) issues.push(P.route);
-  if (!isPage(bag.page)) issues.push(P.page);
+  if (!(allowPath ? isRecordedPage(bag.page) : isPage(bag.page))) issues.push(P.page);
   const role = (REGISTRABLE_ROLES as readonly unknown[]).includes(bag.elementRole) ? (bag.elementRole as RegistrableRole) : null;
   if (role === null) issues.push(P.role);
   const label = typeof bag.label === "string" ? bag.label.trim() : bag.label;

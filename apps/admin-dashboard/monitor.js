@@ -120,23 +120,11 @@ export function createMonitorOrganizations(readPage) {
 
 export function mountMonitor(tenant, { organizations, tenantId, mapRequest, emptyMessage, monitorCleanup }) {
   const root = element("section", undefined, "monitor");
+  root.setAttribute("aria-label", "Хяналт");
   root.dataset.pane = "sessions";
   if (tenantId) root.classList.add("monitor-has-organization");
-  const toolbar = element("header", undefined, "monitor-toolbar");
-  const context = element("div", undefined, "monitor-context");
-  const title = element("h1", "Хяналт");
-  context.append(title);
-  if (tenant) {
-    const organization = element("a", tenant.name, "monitor-organization");
-    organization.href = `#/organizations/${tenant.tenantId}`;
-    organization.title = tenant.name;
-    context.append(organization);
-  }
   const availableSites = tenant?.allowedOrigins ?? [];
   let origin = availableSites[0] ?? "";
-  const siteName = element("span", "", "monitor-site-name");
-  siteName.hidden = !tenant;
-  toolbar.append(context, siteName);
 
   const paneNavigation = element("nav", undefined, "monitor-pane-navigation");
   paneNavigation.setAttribute("aria-label", "Хяналтын хэсгүүд");
@@ -192,13 +180,10 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
       siteControls.set(value, control);
     }
   }
-  function showSite() {
-    const selected = siteControls.get(origin);
-    siteName.textContent = selected?.textContent ?? "Сайт алга";
-    siteName.title = origin;
+  function updateSiteSelection() {
     for (const [value, control] of siteControls) control.setAttribute("aria-pressed", String(value === origin));
   }
-  showSite();
+  updateSiteSelection();
   organizations.select(tenantId, siteList, tenant);
 
   const address = element("span", "Нээлттэй хуудас байхгүй", "monitor-address");
@@ -253,7 +238,7 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
   viewFooter.append(viewState, viewStatus, viewSize);
   viewport.append(viewHeader, stage, viewFooter);
   inspector.append(navigation, diagnostics, content);
-  root.append(toolbar, paneNavigation, sidebar, viewport, inspector);
+  root.append(paneNavigation, sidebar, viewport, inspector);
   if (!tenant) {
     sideBody.hidden = navigation.hidden = true;
     viewState.textContent = "Байгууллага сонгоогүй";
@@ -263,7 +248,15 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
   const mapping = mountStudioMap({ tenant, getOrigin: () => origin, request: mapRequest, onState: updateMapState, monitorCleanup });
   const live = mountStudioLiveView(surface, image, {
     maySend: () => selection?.mode === "control" && !isInputLocked(),
-    onFrame: (blob, view) => renderFrame(blob, view, "Studio удирдлага"),
+    onFrame: (blob, view) => {
+      const nextRevision = Number(view.split(",", 1)[0]);
+      if (revision !== nextRevision) {
+        revision = nextRevision;
+        dom = picked = undefined;
+        domError = false;
+      }
+      renderFrame(blob, view, "Studio удирдлага");
+    },
     onStatus: status => {
       const reconnecting = status === "reconnecting";
       if (reconnecting) directoryDue = true;
@@ -311,7 +304,7 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
     }
     const showResults = mapState?.status === "scanning" &&
       mapState.origin === state.origin && mapState.audience === state.audience &&
-      ["complete", "paused"].includes(state.status) && state.hasResult;
+      (Boolean(state.scanResult) || ["complete", "paused"].includes(state.status)) && state.hasResult;
     const ended = selection?.source === "UI зураглал" && selection.origin === mapState?.origin &&
       selection.audience === mapState.audience && (scopeChanged || (mapState.active && !state.active));
     const wasLocked = isInputLocked();
@@ -591,7 +584,7 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
   }
   function domView() {
     const box = element("div");
-    const top = element("div", undefined, "monitor-toolbar");
+    const top = element("div", undefined, "monitor-dom-heading");
     const reload = button("DOM шинэчлэх", () => { void loadDom(true); });
     reload.disabled = domPending;
     top.append(element("h3", "DOM Tree"), reload);
@@ -652,13 +645,13 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
       content.replaceChildren(empty("Сесс сонгосны дараа үйлдэл, DOM болон оношлогоо энд харагдана."));
       return;
     }
-    if (!selection.widget && (selection.mode === "control" || selection.mode === "waiting")) {
+    if (activeTab === "dom" && selection.mode !== "waiting") content.replaceChildren(domView());
+    else if (!selection.widget && (selection.mode === "control" || selection.mode === "waiting")) {
       content.replaceChildren(empty("Studio нэвтрэх бэлтгэл дуусмагц оношлогоо гарна."));
-    } else if (activeTab === "dom") content.replaceChildren(domView());
-    else content.replaceChildren(eventView());
+    } else content.replaceChildren(eventView());
   }
   async function loadDom(reset = false, cursor) {
-    if (!selection || selection.widget || selection.mode === "control" || selection.mode === "waiting" || domPending) return;
+    if (!selection || selection.widget || selection.mode === "waiting" || domPending) return;
     const { signal } = controller;
     if (reset) { dom = picked = undefined; expanded.clear(); outline.hidden = true; }
     domPending = true;
@@ -667,6 +660,7 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
     try {
       const result = await request(sessionResource("dom") + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""), signal);
       if (signal.aborted) return;
+      if (selection.mode === "control" && revision !== undefined && revision > result.view.revision) return;
       const same = cursor && dom?.view?.revision === result.view?.revision;
       dom = { ...result, nodes: same ? [...dom.nodes, ...result.nodes] : result.nodes };
       if (!same) {
@@ -709,7 +703,7 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
     followedMap = false;
     directoryDue = true;
     listed = "";
-    showSite();
+    updateSiteSelection();
     select(undefined, false, { follow: true });
     mapping.syncOrigin();
     showPane(origin ? "viewport" : "sessions");
@@ -751,6 +745,7 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
           select(visible[0], false, { follow: true });
         }
         const chosenBrowser = selection && !selection.widget && visible.find(item => item.id === selection.id);
+        if (chosenBrowser?.mode === "control") setAddress(chosenBrowser.url ?? chosenBrowser.origin);
         if (chosenBrowser && chosenBrowser.mode !== selection.mode) {
           selection = { ...chosenBrowser, widget: false };
           previewGeneration++;
@@ -775,7 +770,11 @@ export function mountMonitor(tenant, { organizations, tenantId, mapRequest, empt
         if (!signal.aborted && JSON.stringify(next) !== JSON.stringify(selectedRun)) { selectedRun = next; refreshEvents(); }
         return;
       }
-      if (selection.mode === "control" || selection.mode === "waiting") return;
+      if (selection.mode === "control") {
+        if (activeTab === "dom" && !dom && !domPending && !domError) void loadDom();
+        return;
+      }
+      if (selection.mode === "waiting") return;
       const packet = await request(sessionResource("events") + `?after=${after}`, signal);
       if (signal.aborted) return;
       if (revision !== packet.revision) {

@@ -19,6 +19,7 @@ type Session = Scope & {
   observe: () => BrowserObservation;
   validate?: () => Promise<boolean>;
   canObserve?: () => boolean;
+  canInspectDom?: () => Promise<boolean>;
   control?: {
     browser: Pick<DiscoveryBrowser, "input" | "startLiveView">;
     signal: AbortSignal;
@@ -191,7 +192,7 @@ export function registerMonitoringRoutes(
     const sessions = scope.sessions.map(([id, session]) => {
       const mode = viewMode(session);
       let url;
-      if (mode === "observe") {
+      if (mode !== "waiting") {
         try { url = session.observe().summary(Number.MAX_SAFE_INTEGER).url; } catch { /* Browser is navigating. */ }
       }
       return { id, source: session.kind, origin: session.origin, audience: session.audience, url, mode };
@@ -215,11 +216,17 @@ export function registerMonitoringRoutes(
     const scope = await resolve(req);
     const session = scope?.sessions.find(([id]) => id === scope.sessionId)?.[1];
     if (!scope || !session) return reply.code(404).send(unavailable);
-    if (viewMode(session) !== "observe") return reply.code(409).send(unavailable);
+    const { resource } = req.params as { resource: string };
+    const mode = viewMode(session);
+    if (mode !== "observe" && (mode !== "control" || resource !== "dom" || !session.canInspectDom)) {
+      return reply.code(409).send(unavailable);
+    }
     const input = query.safeParse(req.query);
     if (!input.success) return reply.code(422).send({ error: "invalid_observation" });
-    const { resource } = req.params as { resource: string };
     try {
+      if (mode === "control" && (!await session.canInspectDom?.() || viewMode(session) !== "control")) {
+        return reply.code(409).send(unavailable);
+      }
       const browser = session.observe();
       if (resource === "events") {
         const result = browser.summary(input.data.after);
@@ -233,7 +240,7 @@ export function registerMonitoringRoutes(
         return reply.header("x-dap-view", view).type("image/jpeg").send(image);
       }
       if (resource !== "dom") return reply.code(404).send(unavailable);
-      const page = await browser.dom(input.data.cursor);
+      const page = await browser.dom(input.data.cursor, mode === "control");
       const url = new URL(page.url);
       const saved = await maps.get(scope.installation, url.origin, session.audience);
       const states = saved?.map.states.filter(state => state.page === url.pathname + url.hash) ?? [];

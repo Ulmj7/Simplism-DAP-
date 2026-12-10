@@ -10,12 +10,17 @@ const labels = {
   not_found: "Байгууллагын бүртгэл олдсонгүй.",
   forbidden: "Үйлдэл хийх боломжгүй байна.",
   discovery_busy: "Studio-д өөр зураглал ажиллаж байна. Дууссаны дараа дахин оролдоно уу.",
+  discovery_restart_required: "Үргэлжлүүлэх зураглал алга. Зураглалыг дахин эхлүүлнэ үү.",
   discovery_disabled: "Зураглал үүсгэхийн тулд байгууллагыг идэвхжүүлнэ үү.",
   invalid_discovery: "Эхлэх зам болон эрхийн нэрийг шалгана уу.",
   invalid_audience: "Энэ зураглалд тохирох эрхийн нэр сонгоно уу.",
   invalid_role_key: "Ed25519 нийтийн түлхүүрээ PEM хэлбэрээр оруулна уу.",
   role_key_required: "Эхлээд SaaS-ийн эрх баталгаажуулах тохиргоог хадгална уу.",
   studio_login_required: "Studio браузерыг нээж, сонгосон эрхээрээ нэвтэрнэ үү.",
+  recording_requires_browser: "Алхам бүртгэхийн тулд Studio браузераа нээнэ үү.",
+  recording_required: "Алхам бүртгэл эхлээгүй байна.",
+  recording_empty: "Хадгалах шилжилт алга. Studio браузер дээр дараагийн хэсгийг нээнэ үү.",
+  recording_conflict: "Зураглалыг хадгалж чадсангүй. Бүртгэсэн алхмыг дахин хадгална уу.",
 };
 const unavailable = "Үйлдэл амжилтгүй боллоо. Дахин оролдоно уу.";
 let navigation = 0;
@@ -126,7 +131,8 @@ function publicationPanel(tenant) {
   const bindings = node("ul");
   const submit = node("button", "Нийтлэх", "primary");
   for (const address of tenant.allowedOrigins) origin.append(new Option(address, address));
-  audience.value = "public";
+  const dolls = tenant.slug === "dolls" || tenant.slug?.startsWith("dollsmanga-");
+  audience.value = dolls ? "admin" : "public";
   audience.required = true;
   audience.pattern = "[a-z][a-z0-9\\-]{0,40}";
   success.placeholder = "treatment.priceSaved";
@@ -149,7 +155,12 @@ function publicationPanel(tenant) {
     try {
       const result = await api(`${path}?origin=${encodeURIComponent(address)}`);
       if (run !== version) return;
-      for (const item of result.guides) guide.append(new Option(item.title || item.id, item.id));
+      for (const item of result.guides) {
+        const option = new Option(item.title || item.id, item.id);
+        option.dataset.signal = item.suggestedSignal ?? "";
+        guide.append(option);
+      }
+      success.value = guide.selectedOptions[0]?.dataset.signal || "";
       if (!result.guides.length) feedback.textContent = "Энэ програмд Studio-д нийтэлсэн заавар алга.";
       for (const binding of result.bindings) {
         const name = result.guides.find(item => item.id === binding.guideId)?.title || binding.guideId;
@@ -176,6 +187,7 @@ function publicationPanel(tenant) {
       if (run === version) feedback.textContent = error instanceof Error ? error.message : unavailable;
     }
   }
+  guide.addEventListener("change", () => { success.value = guide.selectedOptions[0]?.dataset.signal || ""; });
   origin.addEventListener("change", () => { feedback.textContent = ""; void load(); });
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -347,7 +359,7 @@ function roleSettings(tenant) {
     update();
     try {
       const result = await api(path, { method: "POST", body: {
-        origin: site.value, action: "key", endpoint: endpoint.value.trim() || "/api/dap/role", publicKey,
+        origin: site.value, action: "key", endpoint: endpoint.value.trim() || (tenant.slug?.startsWith("dollsmanga-") ? "/api/auth/dap-role" : "/api/dap/role"), publicKey,
       } });
       configured = result.keyConfigured;
       if (!configured) endpoint.value = "";

@@ -71,6 +71,78 @@ it("uses Luna for widget questions and checks selected IDs against the supplied 
   }
 });
 
+it("answers without a Studio map, validates citations, and lets the model diagnose a live field", async () => {
+  const generate = vi.fn<(prompt: { user: string; system: string }) => Promise<unknown>>();
+  const documents = vi.fn<Parameters<typeof registerWidget>[1]["platform"]["documents"]>().mockResolvedValue([]);
+  const app = fastify();
+  const pool = {
+    connect: async () => ({
+      query: async (sql: string) => ({ command: sql, rows: [], rowCount: 1 }),
+      release() {},
+    }),
+  } as unknown as TenantPool;
+  registerWidget(app, {
+    pool, guidance: { semanticUiModel: { generate } }, sessionKey: "widget-test-session-signing-key-with-valid-length",
+    platform: {
+      resolve: async (id: string, origin: string) => id === installation.installationId && origin === installation.origin ? installation : undefined,
+      connect: async () => {}, documents,
+    } as unknown as Parameters<typeof registerWidget>[1]["platform"],
+    applications: { get: async () => ({ id: installation.applicationId, name: "Fixture", enabled: true }) } as unknown as Parameters<typeof registerWidget>[1]["applications"],
+    walkthroughs: { listPublished: async () => [] } as unknown as Parameters<typeof registerWidget>[1]["walkthroughs"],
+    resolver: { resolve: async () => undefined } as unknown as Parameters<typeof registerWidget>[1]["resolver"],
+  });
+  try {
+    const root = `/api/widget/v1/${installation.installationId}`;
+    expect((await app.inject({ method: "POST", url: root + "/bootstrap" })).statusCode).toBe(404);
+    const start = await app.inject({ method: "POST", url: root + "/bootstrap", headers: { origin: installation.origin } });
+    const headers = { origin: installation.origin, authorization: `Bearer ${start.json().session}` };
+    const screen = { page: "a".repeat(64), title: "", controls: [], conversation: true, presentation: "text" };
+    const post = (path: string, payload: object) => app.inject({ method: "POST", url: root + path, headers, payload });
+    const query = "sain bnu? 2 deer 2 nemvel hed we?";
+    const answer = { kind: "answer", answer: "Сайн байна уу! 2 + 2 = 4.", sources: [] };
+    generate.mockResolvedValueOnce({ ...answer, scope: "general" });
+    expect((await post("/ui-guide", { ...screen, query })).json()).toEqual(answer);
+    expect(JSON.parse(generate.mock.calls[0]![0].user)).toMatchObject({ question: query, targets: [], workflows: [], knowledge: [] });
+    generate.mockResolvedValueOnce({ ...answer, scope: "general" });
+    expect((await post("/ask", { query })).json()).toEqual(answer);
+
+    documents.mockResolvedValue([{ id: "faq", title: "Төлбөр", content: "Сарын суурь төлбөр 9,900 төгрөг." }]);
+    const grounded = { kind: "answer", answer: "Сарын төлбөр 9,900 төгрөг.", scope: "application" };
+    generate.mockResolvedValueOnce({ ...grounded, sources: ["1"] });
+    expect((await post("/ui-guide", { ...screen, query: "sariin tulbur hed we?" })).json()).toEqual({
+      kind: "answer", answer: grounded.answer, sources: [{ id: "doc-faq", title: "Төлбөр" }],
+    });
+    expect(documents).toHaveBeenCalledWith(installation);
+    generate.mockResolvedValueOnce({ ...grounded, sources: ["1", "2"] });
+    expect((await post("/ui-guide", { ...screen, query })).json()).toEqual({ kind: "unsupported", reason: "ungrounded" });
+
+    const field = { id: "b".repeat(64), label: "Цувралын нэр", section: "Шинэ цуврал", role: "textbox", marker: null,
+      inDialog: true, invalid: true, required: true };
+    const diagnostic = { ...screen, controls: [field], query: "yagaad bolohgui bna?", previousQuestion: "tsuwral yaj nemeh we?", presentation: "screen" };
+    generate.mockResolvedValueOnce({ kind: "target", id: field.id, message: "Цувралын нэр талбарыг шалгана уу." });
+    expect((await post("/ui-guide", diagnostic)).json()).toEqual({
+      kind: "route", steps: [{ page: screen.page, target: field.id, kind: "target" }], message: "Цувралын нэр талбарыг шалгана уу.",
+    });
+    expect(JSON.parse(generate.mock.calls.at(-1)![0].user)).toMatchObject({
+      previousQuestion: diagnostic.previousQuestion, targets: [{ label: field.label, inDialog: true, invalid: true, required: true, current: true }],
+    });
+    expect((await post("/ui-guide", { ...diagnostic, controls: [{ ...field, value: "Confidential data" }] })).statusCode).toBe(422);
+    generate.mockResolvedValueOnce({ kind: "target", id: "c".repeat(64) });
+    expect((await post("/ui-guide", diagnostic)).json()).toEqual({ kind: "unsupported", reason: "route_unavailable" });
+
+    const link = { id: "d".repeat(64), label: "Тохиргоо", section: "", role: "link", marker: null };
+    generate.mockRejectedValueOnce(new Error("provider failed"));
+    expect((await post("/ui-guide", { ...screen, query: "Тохиргоо хаана вэ?", controls: [link] })).json()).toMatchObject({
+      kind: "offer", item: { id: link.id, title: link.label },
+    });
+    const calls = generate.mock.calls.length;
+    expect((await post("/ui-guide", { ...screen, query, choice: link.id, controls: [link], presentation: "screen" })).json()).toMatchObject({ kind: "route" });
+    expect(generate).toHaveBeenCalledTimes(calls);
+  } finally {
+    await app.close();
+  }
+});
+
 it("uses semantic context to select reachable targets and filters workflow access before model calls", async () => {
   const { createHash, generateKeyPairSync, sign } = await import("node:crypto");
   const { uiTargetDigest } = await import("../studio/ui-map-guide.js");
@@ -138,17 +210,21 @@ it("uses semantic context to select reachable targets and filters workflow acces
     const payload = { query: "Эмчилгээний төлбөрийг өөрчилмөөр байна", page, title: "Дадлагын эмнэлэг",
       controls: [{ id: uiTargetDigest(menu), role: "button", label: "Тохиргоо", section: "", marker: null }] };
     const request = (body: object, path = "") => app.inject({ method: "POST", url: root + "/ui-guide" + path, headers, payload: body });
-    expect((await request(payload)).json()).toEqual({ kind: "unsupported" });
+    expect((await request(payload)).json()).toEqual({ kind: "unsupported", reason: "workflow_unavailable" });
     expect(JSON.parse(generate.mock.calls[0]![0].user).workflows).toEqual([]);
     const workflow = (await request({ ...payload, roleToken })).json();
     expect(workflow).toMatchObject({ kind: "workflow", id, successSignal: "price.saved",
       steps: [{ marker: "price.amount", wait: "input" }, { marker: "price.save", wait: "click" }] });
     const modelInput = JSON.parse(generate.mock.calls[1]![0].user);
     expect(modelInput).toMatchObject({ question: payload.query, screen: payload.title,
-      targets: expect.arrayContaining([{ id: uiTargetDigest(field), role: "textbox", label: "Үнэ", section: "Эмчилгээ", current: false }]) });
+      targets: expect.arrayContaining([{
+        id: uiTargetDigest(field), role: "textbox", label: "Үнэ", section: "Эмчилгээ", current: false, via: ["menu", "target"],
+      }]) });
     expect(generate.mock.calls[1]![0].user).not.toContain("Amount");
     expect((await request({ guideId: id, version: workflow.version }, "/resume")).statusCode).toBe(404);
-    expect((await request({ guideId: id, version: workflow.version, roleToken }, "/resume")).json()).toEqual(workflow);
+    const resumed = (await request({ guideId: id, version: workflow.version, roleToken }, "/resume")).json();
+    expect(resumed).toMatchObject({ kind: "workflow", id, steps: workflow.steps, version: workflow.version });
+    expect(resumed).not.toHaveProperty("entry");
     revoked = true;
     expect((await request({ guideId: id, version: workflow.version, roleToken }, "/resume")).statusCode).toBe(404);
     generate.mockResolvedValueOnce({ kind: "target", id: uiTargetDigest(field) });

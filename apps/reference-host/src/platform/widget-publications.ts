@@ -46,7 +46,12 @@ export function registerWidgetPublications(app: FastifyInstance, pool: TenantPoo
     const installation = tenant.success ? await store.lookup(tenant.data) : undefined;
     if (!query.success || !installation?.allowedOrigins.includes(query.data.origin)) return reply.code(404).send({ error: "not_found" });
     return withTenant(pool, installation.tenantId, async tx => ({
-      guides: (await tx.query(`SELECT walkthrough_id AS id, definition->>'title' AS title FROM public.walkthrough_definitions
+      guides: (await tx.query(`SELECT walkthrough_id AS id, definition->>'title' AS title,
+        CASE definition->'steps'->(-2)->>'target'
+          WHEN 'series.create.submit' THEN 'series.created'
+          WHEN 'episode.create.submit' THEN 'episode.created'
+        END AS "suggestedSignal"
+        FROM public.walkthrough_definitions
         WHERE tenant_id = $1 AND application_id = $2 AND status = 'published' ORDER BY walkthrough_id`,
       [installation.tenantId, installation.applicationId])).rows,
       bindings: (await tx.query(`SELECT binding.guide_id AS "guideId", binding.audience, binding.success_signal AS "successSignal",

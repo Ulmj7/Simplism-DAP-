@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import type { Page, Request } from "playwright-core";
 import { DOM_BATCH_SIZE, readDomTree } from "./dom-tree.js";
+import { readDomRoles } from "./dom-accessibility.js";
 import { BrowserRuntimeError } from "./errors.js";
 import type { BrowserBounds, BrowserEvent, BrowserObservation, DomPage, DomView } from "./types.js";
 
@@ -23,7 +24,7 @@ function safeUrl(raw: string) {
 }
 
 export function observeBrowser(page: Page, checkedUrl: () => string, revision: () => number, allowed: (raw: string) => boolean,
-  diagnostics = true): BrowserObservation & { enableDiagnostics(): void } {
+  diagnostics = true, domReaderSource?: string): BrowserObservation & { setDiagnostics(enabled: boolean): void } {
   const events: BrowserEvent[] = [];
   const requests = new WeakMap<Request, { started: number; actionId?: number | undefined; status?: number | undefined }>();
   let sequence = 0;
@@ -88,7 +89,7 @@ export function observeBrowser(page: Page, checkedUrl: () => string, revision: (
 
   let dom: { view: DomView; nodes: DomPage["nodes"]; truncated: boolean; cursor: string | null; offset: number; url: string } | undefined;
   return {
-    enableDiagnostics() { diagnostics = true; },
+    setDiagnostics(enabled) { diagnostics = enabled; },
     track,
     highlight(bounds, view, version) {
       if (version !== revision()) return;
@@ -102,21 +103,33 @@ export function observeBrowser(page: Page, checkedUrl: () => string, revision: (
           ? { bounds: highlight.bounds, view: highlight.view } : undefined,
         events: events.filter(event => event.id > after), lastEvent: sequence };
     },
-    async dom(cursor?: string): Promise<DomPage> {
+    async dom(cursor?: string, blockCredentialPage = false): Promise<DomPage> {
       const state = captureContext();
+      if (blockCredentialPage && await page.locator('input[type="password"]:visible').count()) {
+        dom = undefined;
+        throw new BrowserRuntimeError("DOMAIN_BLOCKED");
+      }
+      state.verify();
       if (cursor === undefined) {
         const end = track("DOM уншсан");
         try {
-          const source = await readFile(reader, "utf8");
+          const source = domReaderSource ?? await readFile(reader, "utf8");
           const result = await page.evaluate(`(() => {
             ${source}
-            return (${readDomTree.toString()})(${JSON.stringify(state.url)}, createUiReader());
+            return (${readDomTree.toString()})(${JSON.stringify(state.url)}, ${domReaderSource ? "createStudioReader" : "createUiReader"}(), ${Boolean(domReaderSource)});
           })()`) as ReturnType<typeof readDomTree>;
           state.verify();
           if (!result) throw new BrowserRuntimeError("REF_NOT_FOUND");
-          const nodes = result.nodes.map(({ target, ...node }) => target
-            ? { ...node, targetDigest: createHash("sha256").update(JSON.stringify([target.page, target.section, target.role, target.name, target.marker])).digest("hex") }
-            : node);
+          const protocol = domReaderSource ? await page.context().newCDPSession(page).catch(() => undefined) : undefined;
+          const roles = protocol ? await readDomRoles(protocol, new URL(state.url).origin).catch(() => undefined)
+            .finally(() => protocol.detach().catch(() => {})) : undefined;
+          state.verify();
+          const nodes = result.nodes.map(({ target, axPath, ...node }) => {
+            const accessible = axPath && roles?.get(axPath);
+            if (accessible && accessible.tag === node.tag && !node.role) node.role = accessible.role;
+            return target ? { ...node,
+              targetDigest: createHash("sha256").update(JSON.stringify([target.page, target.section, target.role, target.name, target.marker])).digest("hex") } : node;
+          });
           dom = { ...result, nodes, view: { ...result.view, revision: state.version }, url: state.url, offset: 0, cursor: null };
           end(true);
         } catch (error) { end(false); throw error; }

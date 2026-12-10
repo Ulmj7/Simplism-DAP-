@@ -39,6 +39,7 @@ import { createGuidanceHost } from "../guidance/compose-guidance.js";
 import { GuidanceConfigError } from "../guidance/provider.js";
 import { demoCatalogView } from "../guidance/walkthrough-summaries.js";
 import { createApprovalRecorder, createGatewayStart } from "./approved-start.js";
+import { createHttpMetrics } from "./metrics.js";
 import { createProposalStore } from "./proposal-store.js";
 import { startupFailureMessage } from "./startup-message.js";
 import type { StartupPhase } from "./startup-message.js";
@@ -90,6 +91,12 @@ try {
     resolveSession: async () => demoSession,
     proposals: createProposalStore({ now: Date.now, newId: () => randomBytes(32).toString("base64url") }),
   });
+  close = async () => { await app.close(); await host.close(); await authoringPool.end(); };
+  const metrics = createHttpMetrics(env.DAP_METRICS_PORT, bindHost);
+  if (metrics) {
+    metrics.instrument(app, route => /^\/api\/(?:admin|studio|platform)\//u.test(route) ? "platform-studio" : "guidance");
+    app.addHook("onClose", metrics.close);
+  }
   app.get("/readyz", async (_request, reply) => {
     try {
       await authoringPool.query("SELECT 1 FROM public.walkthrough_definitions LIMIT 0");
@@ -104,7 +111,6 @@ try {
   if (maintainerToken && (await host.openSession(maintainerToken)) === null) throw new GuidanceConfigError("DAP_DEMO_MAINTAINER_TOKEN session was refused");
   const sessions = parseDevSessions(env.DEV_SESSIONS);
   const demoPrincipal = createDemoPrincipalResolver({ sessions, userToken: token, maintainerToken, openSession: (evidence) => host.openSession(evidence) });
-  close = async () => { await app.close(); await host.close(); await authoringPool.end(); };
   const resolvePrincipal = env.NODE_ENV === "development" && bindHost === HTTP_HOST && maintainerToken
     ? await registerLocalPlatform({
       env, app, pool: authoringPool, sessions, maintainerToken, resolvePrincipal: demoPrincipal,
@@ -116,6 +122,7 @@ try {
   registerStudioBrowser(app, { resolvePrincipal, applications, catalog, authoring: store, targets, resolver });
   phase = "listen";
   await app.listen({ host: bindHost, port });
+  await metrics?.start();
   console.log(`DAP guidance host listening on http://${bindHost}:${port} (dev only)`);
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void close?.().finally(() => process.exit(0)); });
 } catch (error) {

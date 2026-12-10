@@ -1,0 +1,27 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+  evaluation_interval: 5s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: dap-compose
+    static_configs:
+      - targets: ["app:9464"]
+        labels:
+          component: guidance
+      - targets: ["web:9464"]
+        labels:
+          component: dashboard-and-widget
+
+  - job_name: dap-platform
+    dns_sd_configs:
+      - names: [platform]
+        type: A
+        port: 9464
+        refresh_interval: 15s
+    relabel_configs:
+      - target_label: component
+        replacement: platform-studio

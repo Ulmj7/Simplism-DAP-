@@ -8,6 +8,8 @@ interface SessionOptions {
   readonly allowOrigin: (url: URL) => boolean;
   readonly readOnly?: boolean;
   readonly diagnostics?: boolean;
+  readonly domReaderSource?: string;
+  readonly sessionRefreshUrl?: string;
 }
 
 async function executablePath(): Promise<string | undefined> {
@@ -44,7 +46,23 @@ export async function openChromiumSession(options: SessionOptions) {
         if (main) blockedNavigation = true;
         await route.abort();
       } else if (readOnly && !["GET", "HEAD", "OPTIONS"].includes(request.method())) {
-        await route.abort();
+        let refresh = request.method() === "POST" && request.url() === options.sessionRefreshUrl &&
+          (request.resourceType() === "fetch" || request.resourceType() === "xhr") &&
+          request.postData() === null && allowed(page.url());
+        if (refresh) {
+          try { refresh = request.frame() === page.mainFrame(); } catch { refresh = false; }
+        }
+        if (!refresh) {
+          await route.abort();
+          return;
+        }
+        // The exact refresh request is approved. A redirected request is not.
+        const response = await route.fetch({ maxRedirects: 0, timeout: 6_000 }).catch(() => undefined);
+        if (!response) { await route.abort(); return; }
+        try {
+          if (response.status() >= 300 && response.status() < 400) await route.abort();
+          else await route.fulfill({ response });
+        } finally { await response.dispose(); }
       } else {
         await route.continue();
       }
@@ -62,9 +80,11 @@ export async function openChromiumSession(options: SessionOptions) {
       return page.url();
     }
     return {
-      page, context, checkedUrl, observation: observeBrowser(page, checkedUrl, () => revision, allowed, options.diagnostics),
+      page, context, checkedUrl,
+      observation: observeBrowser(page, checkedUrl, () => revision, allowed, options.diagnostics, options.domReaderSource),
       revision: () => revision,
       restrictWrites() { readOnly = true; },
+      restoreInitialWriteMode() { readOnly = options.readOnly ?? false; },
       async navigate(url: string, reloadOnSameDocument = false) {
         if (!allowed(url)) throw new BrowserRuntimeError("DOMAIN_BLOCKED");
         blockedNavigation = false;

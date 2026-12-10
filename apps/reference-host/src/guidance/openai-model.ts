@@ -35,9 +35,14 @@ const uiAssistSchema = objectSchema({
 const semanticUiSchema = objectSchema({
   decision: {
     anyOf: [
-      objectSchema({ kind: kind("target"), id: text }),
-      objectSchema({ kind: kind("workflow"), id: text }),
-      objectSchema({ kind: kind("clarify"), ids: { type: "array", items: text } }),
+      objectSchema({ kind: kind("target"), id: text, message: text }),
+      objectSchema({ kind: kind("next"), id: text, wait: { type: "string", enum: ["click", "input"] }, message: text }),
+      objectSchema({ kind: kind("finish"), id: text, message: text }),
+      objectSchema({ kind: kind("workflow"), id: text, message: text }),
+      objectSchema({ kind: kind("overview") }),
+      objectSchema({ kind: kind("clarify"), ids: { type: "array", items: text }, message: text }),
+      objectSchema({ kind: kind("answer"), answer: text, scope: { type: "string", enum: ["general", "application"] },
+        sources: { type: "array", items: text } }),
       objectSchema({ kind: kind("unsupported") }),
     ],
   },

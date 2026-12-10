@@ -7,7 +7,7 @@ export const DOM_BATCH_SIZE = 500;
 // Serialized by Playwright and run inside the approved browser document.
 export function readDomTree(expectedUrl: string, reader?: {
   scan(): Array<{ node: HTMLElement; target: UiTarget }>;
-}): { nodes: Array<DomNode & { target?: UiTarget }>; truncated: boolean; view: Omit<DomView, "revision"> } | null {
+}, includePaths = false): { nodes: Array<DomNode & { target?: UiTarget; axPath?: string }>; truncated: boolean; view: Omit<DomView, "revision"> } | null {
   if (location.href !== expectedUrl) return null;
   const maximumNodes = 25_000;
   const maximumText = 120;
@@ -66,13 +66,14 @@ export function readDomTree(expectedUrl: string, reader?: {
     return element.getRootNode() === document && selectorCounts.get(selector) === 1 ? selector : undefined;
   }
 
-  const nodes: Array<DomNode & { target?: UiTarget }> = [];
-  type Work = { node: Node; parentId: number | null; visible: boolean; siblings?: boolean };
-  const iterator = document.documentElement ? [{ node: document.documentElement, parentId: null, visible: true }] : [];
+  const nodes: Array<DomNode & { target?: UiTarget; axPath?: string }> = [];
+  type Work = { node: Node; parentId: number | null; visible: boolean; siblings?: boolean; path: string | null; elementIndex: number };
+  const iterator = document.documentElement ? [{ node: document.documentElement, parentId: null, visible: true, path: includePaths ? "" : null, elementIndex: 0 }] : [];
   const stack: Work[] = iterator;
   while (stack.length && nodes.length < maximumNodes) {
-    const { node, parentId, visible, siblings } = stack.pop()!;
-    if (siblings && node.nextSibling) stack.push({ node: node.nextSibling, parentId, visible, siblings });
+    const { node, parentId, visible, siblings, path, elementIndex } = stack.pop()!;
+    if (siblings && node.nextSibling) stack.push({ node: node.nextSibling, parentId, visible, siblings, path,
+      elementIndex: elementIndex + Number(node.nodeType === Node.ELEMENT_NODE) });
     const id = nodes.length + 1;
     if (node.nodeType === Node.TEXT_NODE) {
       const text = visible ? safeText(node.nodeValue) : null;
@@ -81,22 +82,24 @@ export function readDomTree(expectedUrl: string, reader?: {
     }
     if (node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
       nodes.push({ id, parentId, kind: "shadow-root" });
-      if (node.firstChild) stack.push({ node: node.firstChild, parentId: id, visible, siblings: true });
+      if (node.firstChild) stack.push({ node: node.firstChild, parentId: id, visible, siblings: true, path, elementIndex: 0 });
       continue;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) continue;
     const element = node as Element;
+    const elementPath = path !== null && path.length <= 512 ? `${path}/${elementIndex}` : null;
     const tag = element.localName.slice(0, 64);
     const css = element.ownerDocument.defaultView?.getComputedStyle(element);
     const shown = visible && !element.matches("[hidden],[aria-hidden=true],[inert]") &&
       css?.display !== "none" && css?.visibility !== "hidden" && css?.visibility !== "collapse" && css?.opacity !== "0";
     const masked = element.matches(privateSelector) || tag === "iframe" && element.hasAttribute("srcdoc");
-    const info: DomNode & { target?: UiTarget } = { id, parentId, kind: "element", tag, visible: shown };
+    const info: DomNode & { target?: UiTarget; axPath?: string } = { id, parentId, kind: "element", tag, visible: shown };
     const role = roleOf(element, tag);
     if (role) info.role = role;
     nodes.push(info);
     const protectedElement = element.matches("[data-ai-private],[data-ai-ignore],[data-ai-redact],input[type=password],[contenteditable]:not([contenteditable=false]),script,style,template,noscript,meta") ||
       (tag === "iframe" && element.hasAttribute("srcdoc"));
+    if (elementPath && shown && !protectedElement) info.axPath = elementPath;
     if (!protectedElement && reader) {
       const selector = selectorFor(element, "data-ai-id") ?? selectorFor(element, "data-testid");
       if (selector) info.selector = selector;
@@ -133,11 +136,11 @@ export function readDomTree(expectedUrl: string, reader?: {
           frameDocument.location?.origin !== document.location.origin) {
         info.unavailable = "frame";
       } else {
-        stack.push({ node: frameDocument.documentElement, parentId: id, visible: shown });
+        stack.push({ node: frameDocument.documentElement, parentId: id, visible: shown, path: elementPath ? `${elementPath}/f` : null, elementIndex: 0 });
       }
     }
-    if (element.shadowRoot) stack.push({ node: element.shadowRoot, parentId: id, visible: shown });
-    if (node.firstChild) stack.push({ node: node.firstChild, parentId: id, visible: shown, siblings: true });
+    if (element.shadowRoot) stack.push({ node: element.shadowRoot, parentId: id, visible: shown, path: elementPath ? `${elementPath}/s` : null, elementIndex: 0 });
+    if (node.firstChild) stack.push({ node: node.firstChild, parentId: id, visible: shown, siblings: true, path: elementPath, elementIndex: 0 });
   }
   return { nodes, truncated: stack.length > 0, view: { width: innerWidth, height: innerHeight, x: scrollX, y: scrollY } };
 }
